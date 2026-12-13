@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.4.0 (2026-12-13)
+
+### 适配宿主 0.2.2-rc.5 → 0.3.0-rc.1
+
+宿主升级到 **`0.3.0-rc.1`**（2026-12-13 安装）后，插件因 peer 上界 `<0.3.0-0` 被宿主判定 `incompatible-version`、整包落入 `skippedBundles`（本轮 `list_bundles` 实测：`dsh-subagent-default-model@2.3.0` 的 9 条 peer 全部不满足 `runtimeVersion=0.3.0-rc.1`）。本版完成核查与适配，**`link:` 安装无需重装即可生效**。
+
+1. **版本声明**：9 个 `@deepseek-ai/*` peer 统一由 `>=0.1.7-rc.1 <0.3.0-0` 放宽为 **`>=0.1.7-rc.1 <0.4.0-0`**（放行整个 0.2.x 与 0.3.x 线，含 `0.3.0-rc.1`；仍用 `-0` 挡住 `0.4.0-rc.1`）。`package-lock.json` 同步。`ADMITTED_HOST_VERSIONS` 补入跨版本升级经过的 `0.2.3-alpha.1`～`alpha.4`、`0.3.0-alpha.1` 与 `0.3.0-rc.1`；「the RUNNING host version must be admitted」自检按预期先失败、补齐后通过。
+2. **失败码对齐（真实行为变化）**：宿主自 0.2.3-alpha.2 起把「模型输出的工具参数不是合法 JSON」从 `MALFORMED_RESPONSE` 改报 **`INVALID_TOOL_ARGUMENTS`**（`MALFORMED_RESPONSE` 此后只表示流/协议违规），且默认重试策略已重试该码。它不是「适配器解析 bug」那种无法分辨的歧义，而是别的模型能改对的输出缺陷，故加入 `FAILOVER_TRIGGER_CODES`。`failover-codes` 词表守卫此前按预期报 `host failure codes neither switched nor documented: INVALID_TOOL_ARGUMENTS`，补齐后转绿。
+3. **模型目录迁移（真实行为变化）**：0.2.3-alpha.3 把目录从 `remote.session.modelCatalog()` 迁到 **`remote.models.catalog()`**（`models` Remote namespace）。客户端改为**优先新座位、回退旧座位**，并保留每次调用惰性重探（异步 `remote.$mount()` 的窗口仍在），因此一份 client bundle 同时服务 0.1.7–0.2.x 与 0.3.x。新增两条用例：只有 `remote.models` 时目录可用；两个座位都在时以 `models` 为准。`DSM_CLIENT_BUILD` 递增为 `2026-12-13.1`。
+
+升级指南按 `v0.2.2-rc.5` → `v0.2.3-alpha.1/2/3/4` → `v0.3.0-alpha.1` 逐目录核对（目标 0.3.0-rc.1 没有对应目录）。除上面两项外，其余条目均落在插件未触碰的面：`agent-creation-registry` / `declarative-agent-config`（插件不创建 Agent、不用 `config.agents`）、`subagent-continuable-provider`（插件只读 `inheritsParentContext`，未实现 provider）、`cordis-emit-error-isolation` / `cordis-listener-removal-snapshot`（插件不 `ctx.emit`、不在监听器里注销监听器）、`client-packages-dynamic-plugins`（浏览器侧包根 import 仍被宿主兼容承诺覆盖，宿主 web 组合已挂载 ui-slots/ui-primitives/ui-dockkit 三行）、`general-settings-group-slots`（插件用 `settings.section` 列表 slot，不替换通用设置内置行）、`react-19` / `useTheme` / `responsive`（插件不手工构造完整 Slot props）、`session-panel-*` 与 `sessionActivities`（插件未使用）、pi-ai 目录变更（插件不硬编码模型 ID）、`node-24-22-3`（Desktop 自带 Node 24.22.3）。
+
+`subagents.startActivation()` 的扁平 spec、`agent/pre-step` / `agent/request` / `agent/request-error` 瀑布、`agent.model.select()` 等契约在 0.3.0-rc.1 上重新 grep 核对，位置虽有移动但语义未变；`settings.section`、`configForms` 转发 scope、trajectory 事件定义等手搓面由现有用例继续覆盖。
+
+### Tests
+
+本轮测试 `217 → 219`，`fail 0`、`skipped 0`。升级前两条红字按护栏设计出现：`the RUNNING host 0.3.0-rc.1 must satisfy the peer range` 与 `INVALID_TOOL_ARGUMENTS` 未登记；分别由版本声明与失败码集修复。
+
 ## 2.3.0 (2026-11-26)
 
 ### Added

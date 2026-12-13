@@ -168,7 +168,7 @@ npm install dsh-subagent-default-model
 
 ## 宿主版本要求
 
-全部 9 个 `@deepseek-ai/*` peer 声明为 **`>=0.1.7-rc.1 <0.3.0-0`**：支持 0.1.7 线及其后的**整个 0.2.x 线**（prerelease 与正式版都放行），0.3.0 起不再声明支持。
+全部 9 个 `@deepseek-ai/*` peer 声明为 **`>=0.1.7-rc.1 <0.4.0-0`**：支持 0.1.7 线及其后的**整个 0.2.x 与 0.3.x 线**（prerelease 与正式版都放行，含 `0.3.0-rc.1`），0.4.0 起不再声明支持。
 
 要理解这个区间为什么长这样，得先知道 DSH **怎么校验**它。`@deepseek-ai/dsh-app-boot` 对每个 `@deepseek-ai/dsh` / `dsh-*` peer 执行：
 
@@ -181,8 +181,9 @@ semver.satisfies(runtimeVersion, range, { includePrerelease: true })
 | 上界写法 | `0.2.0-rc.1` | `0.2.0`（正式版） | 说明 |
 | --- | --- | --- | --- |
 | `<0.2.0` | ✅ 放进 | ❌ **拒绝** | 最坏组合：预发布能装，正式版一发布就把 bundle 摘掉 |
-| `<0.3.0` | ✅ | ✅ | 但会一并放进 `0.3.0-rc.1`，超出已验证范围 |
-| **`<0.3.0-0`** | ✅ | ✅ | 推荐：0.2.x 全放行，`0.3.0-rc.1` 也挡住 |
+| `<0.3.0-0` | ✅ | ✅ | 旧上界：挡住 `0.3.0-rc.1`，宿主升到 0.3.0 后整包被跳过 |
+| `<0.4.0` | ✅ | ✅ | 会放进 `0.4.0-rc.1`，把支持面扩到未经验证的一行 |
+| **`<0.4.0-0`** | ✅ | ✅ | 当前采用：0.2.x / 0.3.x 全放行，`0.4.0-rc.1` 也挡住 |
 
 上界写错时宿主**不会降级运行**：`loadProfileDirectory()` 对不兼容 bundle 直接抛错，该 bundle 落入 `skippedBundles`，启动时 stderr 输出 `skipping profile bundle "dsh-subagent-default-model"`——插件本体与设置卡片**一起消失**。
 

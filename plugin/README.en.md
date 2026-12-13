@@ -168,7 +168,7 @@ Notes:
 
 ## Host version requirement
 
-All nine `@deepseek-ai/*` peers are declared as **`>=0.1.7-rc.1 <0.3.0-0`**: the 0.1.7 line and the **entire 0.2.x line** (prereleases and stable releases alike) are supported; 0.3.0 and later are not declared.
+All nine `@deepseek-ai/*` peers are declared as **`>=0.1.7-rc.1 <0.4.0-0`**: the 0.1.7 line and the **entire 0.2.x and 0.3.x lines** (prereleases and stable releases alike, including `0.3.0-rc.1`) are supported; 0.4.0 and later are not declared.
 
 To see why the range has this shape, look at how DSH **validates** it. For every `@deepseek-ai/dsh` / `dsh-*` peer, `@deepseek-ai/dsh-app-boot` runs:
 
@@ -181,8 +181,9 @@ semver.satisfies(runtimeVersion, range, { includePrerelease: true })
 | Ceiling | `0.2.0-rc.1` | `0.2.0` (stable) | Note |
 | --- | --- | --- | --- |
 | `<0.2.0` | ✅ admitted | ❌ **rejected** | The worst split: prereleases install, and the stable release strips the bundle |
-| `<0.3.0` | ✅ | ✅ | But also admits `0.3.0-rc.1`, beyond the verified range |
-| **`<0.3.0-0`** | ✅ | ✅ | Recommended: all of 0.2.x, and `0.3.0-rc.1` is refused |
+| `<0.3.0-0` | ✅ | ✅ | Old ceiling: refused `0.3.0-rc.1` and stripped the bundle on a 0.3.0 host |
+| `<0.4.0` | ✅ | ✅ | But also admits `0.4.0-rc.1`, beyond the verified range |
+| **`<0.4.0-0`** | ✅ | ✅ | Current: all of 0.2.x and 0.3.x, and `0.4.0-rc.1` is refused |
 
 A wrong ceiling does not degrade gracefully: `loadProfileDirectory()` throws for an incompatible bundle, which lands in `skippedBundles` and prints `skipping profile bundle "dsh-subagent-default-model"` to stderr at startup — the plugin and its settings card both disappear.
 

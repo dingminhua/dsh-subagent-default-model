@@ -7,7 +7,7 @@
 // the settings surface. 0.1.6 and older hosts are no longer supported, so every
 // peer range pins the `>=0.1.7-rc.1` floor.
 //
-// ── WHY THE CEILING IS `<0.3.0-0` AND NOT `<0.2.0` ──────────────────────────
+// ── WHY THE CEILING IS `<0.4.0-0` AND NOT `<0.3.0-0` ─────────────────────────
 //
 // The ceiling was `<0.2.0` while only the 0.1.7 line existed. That range is a
 // trap, because the HOST does not evaluate it with default semver options.
@@ -23,9 +23,12 @@
 // `loadProfileDirectory` throw for this bundle, and dropped the plugin
 // (host AND client halves) into `skippedBundles` with a startup warning.
 //
-// `<0.3.0-0` states the intent directly: admit the whole 0.2.x line, including
-// its prereleases and stable releases, and stop before 0.3.0. The `-0` suffix
-// is what excludes `0.3.0-rc.1`, which plain `<0.3.0` would admit under
+// `<0.3.0-0` stated that intent for the 0.2.x line, but it also excluded the
+// whole 0.3.x line — including the running `0.3.0-rc.1` — once that line
+// shipped. The ceiling is now `<0.4.0-0`: admit 0.1.7+, the entire 0.2.x line
+// AND the entire 0.3.x line (prereleases and stable releases alike), and stop
+// before 0.4.0. The `-0` suffix is still what excludes the NEXT line's
+// prerelease (`0.4.0-rc.1`), which plain `<0.4.0` would admit under
 // `includePrerelease`.
 //
 // The earlier version of this file modelled semver by hand with the
@@ -47,8 +50,8 @@ import { HOST_HOMES, findRunningHostVersion, readFileFromAsar } from "../test-he
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const PEERS = Object.keys(pkg.peerDependencies ?? {});
 
-/** The range every peer must declare: 0.1.7 floor, stop before 0.3.0. */
-const EXPECTED_RANGE = /^>=\s*0\.1\.7-rc\.1\s*<\s*0\.3\.0-0$/;
+/** The range every peer must declare: 0.1.7 floor, stop before 0.4.0. */
+const EXPECTED_RANGE = /^>=\s*0\.1\.7-rc\.1\s*<\s*0\.4\.0-0$/;
 
 /**
  * Every host version this plugin is actually developed against.
@@ -98,12 +101,19 @@ const EXPECTED_RANGE = /^>=\s*0\.1\.7-rc\.1\s*<\s*0\.3\.0-0$/;
  * (`CONTENT_REFUSED`); no agent, session, or subagent package changed across
  * the two releases, and every landmark below still sits at the rc.3 line.
  *
- * `0.2.2-rc.5` is what runs here now (installed 2026-11-18).
+ * `0.2.3-alpha.1` … `0.2.3-alpha.4` and `0.3.0-alpha.1` are the intermediate
+ * releases crossed by the 0.2.2-rc.5 → 0.3.0-rc.1 upgrade. The peer range
+ * `<0.3.0-0` admitted all of them, so they were shippable hosts; the delta is
+ * reviewed here guide by guide and they are listed as reviewed, not guessed.
+ *
+ * `0.3.0-rc.1` is what runs here now (installed 2026-12-13).
  */
 const ADMITTED_HOST_VERSIONS = [
 	"0.2.0-rc.1", "0.2.0-rc.2", "0.2.0",
 	"0.2.1-rc.1", "0.2.1-rc.2", "0.2.1-rc.3", "0.2.1-rc.4", "0.2.1-rc.5", "0.2.1",
-	"0.2.2-rc.1", "0.2.2-rc.2", "0.2.2-rc.3", "0.2.2-rc.4", "0.2.2-rc.5"
+	"0.2.2-rc.1", "0.2.2-rc.2", "0.2.2-rc.3", "0.2.2-rc.4", "0.2.2-rc.5",
+	"0.2.3-alpha.1", "0.2.3-alpha.2", "0.2.3-alpha.3", "0.2.3-alpha.4",
+	"0.3.0-alpha.1", "0.3.0-rc.1"
 ];
 
 /** The exact options `dsh-app-boot` passes to `semver.satisfies`. */
@@ -250,9 +260,10 @@ test("the fallback implements the HOST's includePrerelease semantics, not bare s
 		"and it REJECTS stable 0.2.0 — the P0 inversion the bare-options model got backwards"
 	);
 	// The ceiling actually adopted must behave the other way round.
-	const adopted = ">=0.1.7-rc.1 <0.3.0-0";
+	const adopted = ">=0.1.7-rc.1 <0.4.0-0";
 	assert.equal(satisfiesFallback(adopted, "0.2.0"), true, "the adopted ceiling admits stable 0.2.0");
-	assert.equal(satisfiesFallback(adopted, "0.3.0-rc.1"), false, "the -0 suffix still refuses the next line's prerelease");
+	assert.equal(satisfiesFallback(adopted, "0.3.0-rc.1"), true, "the adopted ceiling admits the running 0.3.0 prerelease");
+	assert.equal(satisfiesFallback(adopted, "0.4.0-rc.1"), false, "the -0 suffix still refuses the next line's prerelease");
 });
 
 test("the fallback agrees with the real semver when that package is available", () => {
@@ -269,6 +280,7 @@ test("the fallback agrees with the real semver when that package is available", 
 		">=0.1.7-rc.1 <0.2.0",
 		">=0.1.7-rc.1 <0.3.0",
 		">=0.1.7-rc.1 <0.3.0-0",
+		">=0.1.7-rc.1 <0.4.0-0",
 		"0.1.7-rc.1",
 		">0.1.7",
 		"<=0.2.0",
@@ -304,14 +316,14 @@ test("the fallback refuses grammar it does not implement instead of answering", 
 	}
 });
 
-test("every declared @deepseek-ai peer pins the 0.1.7-rc.1 floor and the 0.3.0 ceiling", () => {
+test("every declared @deepseek-ai peer pins the 0.1.7-rc.1 floor and the 0.4.0 ceiling", () => {
 	assert.ok(PEERS.length > 0, "expected at least one declared peer");
 	for (const peer of PEERS) {
 		const range = pkg.peerDependencies[peer];
 		assert.match(
 			range,
 			EXPECTED_RANGE,
-			`${peer} must declare >=0.1.7-rc.1 <0.3.0-0 (0.1.7 floor, admit the whole 0.2.x line)`
+			`${peer} must declare >=0.1.7-rc.1 <0.4.0-0 (0.1.7 floor, admit the whole 0.2.x and 0.3.x lines)`
 		);
 	}
 });
@@ -353,9 +365,9 @@ test("REGRESSION: the whole 0.2.x line is admitted, stable release included", ()
 
 test("the range excludes the next major line, prereleases included", () => {
 	const range = pkg.peerDependencies["@deepseek-ai/dsh-settings"];
-	// `0.3.0-rc.1` is why the ceiling is `<0.3.0-0`: plain `<0.3.0` would admit
+	// `0.4.0-rc.1` is why the ceiling is `<0.4.0-0`: plain `<0.4.0` would admit
 	// it under `includePrerelease`, silently widening support to an unreviewed line.
-	for (const version of ["0.3.0-rc.1", "0.3.0", "0.3.1", "1.0.0"]) {
+	for (const version of ["0.4.0-rc.1", "0.4.0", "0.4.1", "1.0.0"]) {
 		assert.equal(satisfies(range, version), false, `expected ${version} to be excluded`);
 	}
 });

@@ -1,6 +1,6 @@
 {
   "name": "dsh-subagent-default-model",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "为 DeepSeek Harness 子代理配置默认模型：多模型顺序/随机分配、跨供应商连接失败故障转移，并以一行真实提示词把当前路由注入子代理上下文。",
   "keywords": [
     "deepseek-harness",
@@ -72,15 +72,15 @@
     "@deepseek-ai/schemastery": ">=3.18.1 <4.0.0"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-settings": ">=0.1.7-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-subagent": ">=0.1.7-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-llm": ">=0.1.7-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-client-connection": ">=0.1.7-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-client-locale": ">=0.1.7-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-client-ui-slots": ">=0.1.7-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-client-ui-primitives": ">=0.1.7-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-client-ui-conversation": ">=0.1.7-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-client-ui-settings": ">=0.1.7-rc.1 <0.3.0-0"
+    "@deepseek-ai/dsh-settings": ">=0.1.7-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-subagent": ">=0.1.7-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-llm": ">=0.1.7-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-client-connection": ">=0.1.7-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-client-locale": ">=0.1.7-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-client-ui-slots": ">=0.1.7-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-client-ui-primitives": ">=0.1.7-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-client-ui-conversation": ">=0.1.7-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-client-ui-settings": ">=0.1.7-rc.1 <0.4.0-0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-client-connection": {

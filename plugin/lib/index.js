@@ -211,6 +211,13 @@ const WRAPPED = Symbol.for("dsh-subagent-default-model.wrapped");
  *   situation as `QUOTA` (which this list always had), just told apart from a
  *   per-key quota; skipping it meant the one code that says "this account is
  *   out of credit" was the one code that never triggered a switch.
+ * - `INVALID_TOOL_ARGUMENTS` — from 0.2.3-alpha.2 the host reports invalid
+ *   COMPLETED tool arguments under this code instead of `MALFORMED_RESPONSE`.
+ *   Unlike `MALFORMED_RESPONSE` (now only a provider stream/protocol
+ *   violation), this one is a MODEL-OUTPUT defect: the model emitted bad JSON
+ *   for tool arguments, which another model in the pool can get right. The
+ *   host's own default retry policy retries it too, so a pool switch is the
+ *   same class of recovery and is justified here.
  *
  * Deliberately still absent:
  *
@@ -237,7 +244,8 @@ const FAILOVER_TRIGGER_CODES = [
 	"TIMEOUT",
 	"TRANSPORT",
 	"EMPTY_RESPONSE",
-	"STREAM_CLOSED"
+	"STREAM_CLOSED",
+	"INVALID_TOOL_ARGUMENTS"
 ];
 
 /**

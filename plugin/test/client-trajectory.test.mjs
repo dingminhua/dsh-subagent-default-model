@@ -1105,17 +1105,26 @@ test("the locale registration is effect-scoped, so Cordis owns its disposal", ()
 // had not finished mounting yet the captured value stayed `undefined` and the
 // catalog stayed empty for the life of the page. Resolving lazily per call is
 // what makes a late mount visible.
-function catalogCtx({ presentAtApply }) {
+function catalogCtx({ presentAtApply, modelsRemote, sessionRemote }) {
 	const reads = [];
-	const remoteSession = {
+	const legacySession = {
 		async modelCatalog() {
 			return { ok: true, value: { groups: [{ id: "ds-4sf", models: [{ id: "deepseek-v4-flash" }] }] } };
 		}
 	};
+	// `sessionRemote: null` models a 0.3.x host that no longer mounts the legacy
+	// seat; `modelsRemote` models the new `models` Remote namespace.
+	const remoteSession = sessionRemote === null ? undefined : (sessionRemote ?? legacySession);
 	// `remote.session` appears only after apply when `presentAtApply` is false.
 	let mounted = presentAtApply;
 	const services = () => ({
-		...(mounted ? { "remote.session": remoteSession, remote: { session: remoteSession } } : {}),
+		...(mounted ? {
+			...(modelsRemote ? { "remote.models": modelsRemote } : {}),
+			...(remoteSession ? { "remote.session": remoteSession } : {}),
+			...(modelsRemote || remoteSession
+				? { remote: { ...(modelsRemote ? { models: modelsRemote } : {}), ...(remoteSession ? { session: remoteSession } : {}) } }
+				: {})
+		} : {}),
 		// The card only registers its inject face once configForms is present.
 		configForms: {
 			describe: () => ({ getSnapshot: () => ({ view: { namespaces: [{ ns: "include:dsh-subagent-default-model" }] } }) }),
@@ -1167,6 +1176,39 @@ test("catalog stays empty (never throws) when remote.session never mounts", asyn
 	const { apply } = capturedModule.factory(factoryRequire);
 	apply(ctx);
 	assert.equal((await face().loadCatalog()).length, 0, "a missing gateway degrades to an empty selector, never a throw");
+});
+
+test("catalog resolves through the 0.3.x `remote.models.catalog()` namespace", async () => {
+	const modelsRemote = {
+		async catalog() {
+			return { ok: true, value: { groups: [{ id: "new-ns", models: [{ id: "deepseek-v4-pro" }] }] } };
+		}
+	};
+	const { ctx, face } = catalogCtx({ presentAtApply: true, modelsRemote, sessionRemote: null });
+	const { apply } = capturedModule.factory(factoryRequire);
+	apply(ctx);
+	const groups = await face().loadCatalog();
+	assert.equal(groups.length, 1, "the new namespace alone must populate the selectors on 0.3.x");
+});
+
+test("the new `models` namespace wins when both catalog seats are mounted", async () => {
+	let legacyCalls = 0;
+	const modelsRemote = {
+		async catalog() {
+			return { ok: true, value: { groups: [{ id: "new-ns", models: [{ id: "deepseek-v4-pro" }] }] } };
+		}
+	};
+	const sessionRemote = {
+		async modelCatalog() {
+			legacyCalls += 1;
+			return { ok: true, value: { groups: [{ id: "legacy-ns", models: [{ id: "old-model" }] }] } };
+		}
+	};
+	const { ctx, face } = catalogCtx({ presentAtApply: true, modelsRemote, sessionRemote });
+	const { apply } = capturedModule.factory(factoryRequire);
+	apply(ctx);
+	await face().loadCatalog();
+	assert.equal(legacyCalls, 0, "the legacy session catalog must not be used when models.catalog is available");
 });
 
 // ── model catalog: bounded re-probe when the first answer is EMPTY ───────────
