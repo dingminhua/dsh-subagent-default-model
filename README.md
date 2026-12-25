@@ -30,7 +30,7 @@
 ### 三个核心功能
 
 1. **多模型分配策略（`round-robin` 顺序 / `random` 随机）** —— 配置 ≥2 条路由后决定并行子代理如何分配：顺序轮换按列表依次取用、结果可预期（10 个子代理 / 2 条路由稳定 5/5）；随机则无固定规律。分配发生在**派发时**，同一个子代理内部不会因策略中途换模型。
-2. **跨供应商故障转移** —— 子代理遇到**连接类失败**（限流/配额/服务端/超时/传输/空响应）或**认证类失败**（密钥无效/过期，`AUTH`/`INVALID_CREDENTIAL`）时，在本插件的 `models` 列表内选下一条路由。候选来自整个列表，因此**可以切到另一个供应商的模型**。认证类也会切换（各家密钥独立时，一家密钥坏不该让任务死掉），但**必打 warn 日志**说明该供应商密钥可能无效，避免静默掩盖配置问题。耗尽即放行真实错误，主代理循环不受影响。
+2. **跨供应商故障转移** —— 子代理遇到**连接类失败**（限流/配额/服务端/超时/传输/空响应）或**认证类失败**（密钥无效/过期，`AUTH`/`INVALID_CREDENTIAL`）时，在本插件的 `models` 列表内选下一条路由。候选来自整个列表，因此**可以切到另一个供应商的模型**。认证类也会切换（各家密钥独立时，一家密钥坏不该让任务死掉），但**必打 warn 日志**说明该供应商密钥可能无效，避免静默掩盖配置问题。**额度耗尽（`QUOTA` / `ACCOUNT_QUOTA`）不需要开关、始终自动切换**。耗尽即放行真实错误，主代理循环不受影响。
    - ⚠️ **宿主 0.2.2 起语义有变**：该版本把路由固定在每个 step 的准备阶段（`agent/request` 只允许调整 controls，改 provider/model 会抛错），因此**发生失败的那一步无法再换模型重试**。本插件改为用 `agent.model.select()` 为**后续 step / turn 预选**一条健康路由，当前 turn 放行真实错误（配额/认证），而不是抛宿主的内部错误。旧宿主（≤0.2.1）仍是「当场换模型重试」。详见下文。
 3. **当前路由可见（你 + 子代理都能看到）** —— 两条独立通路：
    - **界面行（给你）**：轨迹视图与对话视图显示「当前供应商/模型：`provider/model`」，故障转移切换时显示「已切换到」，会话恢复显示「当前使用」。
@@ -178,8 +178,9 @@ CI 在 `ubuntu-latest` / `windows-latest` / `macos-latest` 三个平台同时跑
 当子代理（subagent）自身的循环遇到连接类失败时，插件会自动在 `models` 列表内切换模型并按 `strategy` 规则重试——**仅对 subagent 生效，主代理循环不受影响**。
 
 - **触发码**：分两类，命中任一即切换。
-  - **连接类**：`RATE_LIMIT`、`QUOTA`、`ACCOUNT_QUOTA`、`SERVER`、`TIMEOUT`、`TRANSPORT`、`EMPTY_RESPONSE`、`STREAM_CLOSED`。
+  - **连接类**：`RATE_LIMIT`、`QUOTA`、`ACCOUNT_QUOTA`、`SERVER`、`TIMEOUT`、`TRANSPORT`、`EMPTY_RESPONSE`、`STREAM_CLOSED`、`INVALID_TOOL_ARGUMENTS`。
   - **认证类**：`AUTH`、`INVALID_CREDENTIAL`。各家密钥独立，一家密钥坏不该让整个任务死掉，因此**也会切换**；但每次认证类切换都会打一条 **warn** 日志，说明该供应商的密钥可能无效，避免静默掩盖配置问题。
+- **额度耗尽不需要开关**：`QUOTA` / `ACCOUNT_QUOTA` 一旦命中，**即使 `failoverEnabled: false` 也自动切换**（issue #4）。子代理被派去跑一个额度已耗尽的模型，每个请求在做事之前就会失败，留在这条路由上没有任何意义。`failoverEnabled` 只决定其余连接类/认证类失败是否切换；额度类始终切换。
 - **队列**：`round-robin` 策略下按列表顺序切到下一个模型。
 - **随机**：`random` 策略下随机挑一个模型（不判断之前是否用过）。
 - **需要 ≥ 2 个模型**：`models` 少于 2 项时本功能不生效。
@@ -190,7 +191,7 @@ CI 在 `ubuntu-latest` / `windows-latest` / `macos-latest` 三个平台同时跑
 - **切换时丢弃继承的 `reasoningEffort`**：换到新 provider/model 后按默认推理强度请求，避免把主模型强度强加给不支持它的 provider。
 - **Run 内粘性**：同一子代理 run 的后续 step 保持在切换后的模型上。
 - **轨迹视图可见**：每次请求用的 provider/model 会显示在子代理的**轨迹视图**里——换模型（含 failover 切换）后自动多出一行「当前供应商/模型：`provider/model`」，方便确认重试/切换时用的到底是哪个模型。
-- 该行为由 `failoverEnabled` 开关控制，默认 `true`：
+- 该行为由 `failoverEnabled` 开关控制（默认 `true`，只作用于非额度类失败；额度耗尽不受它影响，始终自动切换）：
 
 ```yaml
 - id: dsh-subagent-default-model
@@ -200,7 +201,7 @@ CI 在 `ubuntu-latest` / `windows-latest` / `macos-latest` 三个平台同时跑
     models:
       - deepseek-v4-pro
       - deepseek-v4-flash
-    failoverEnabled: true # 连接失败时按队列与策略切换模型
+    failoverEnabled: true # 非额度连接失败时按队列与策略切换模型（额度耗尽始终切换）
 ```
 
 | 字段 | 类型 | 默认值 | 说明 |
@@ -209,7 +210,7 @@ CI 在 `ubuntu-latest` / `windows-latest` / `macos-latest` 三个平台同时跑
 | `model` | string | — | 单模型 ID，保留用于向后兼容。 |
 | `models` | array | `[]` | 字符串或 `{ provider, model, reasoningEffort? }` 条目列表。 |
 | `strategy` | string | `round-robin` | 多模型分配策略。 |
-| `failoverEnabled` | boolean | `true` | 连接失败时在 `models` 列表内按队列与策略切换模型（仅 subagent）。宿主 ≥0.2.2 时为「为后续 step/turn 预选」，见上文。 |
+| `failoverEnabled` | boolean | `true` | 非额度类连接/认证失败时，在 `models` 列表内按队列与策略切换模型（仅 subagent）。**额度耗尽（`QUOTA` / `ACCOUNT_QUOTA`）不受此开关约束，始终自动切换**。宿主 ≥0.2.2 时为「为后续 step/turn 预选」，见上文。 |
 | `injectRouteContext` | boolean | `true` | 把当前真实的 provider/model 以一行提示词注入子代理上下文（仅 subagent；路由已知后才注入）。 |
 | `reasoningEffort` | string | — | 可选的逐路由推理强度。设置面板会校验它是否被目标模型声明，不匹配时给出警告（不阻止保存）。 |
 | `applyToForkChildren` | boolean | `false` | `subagent_fork` 子代理是否也使用这里的模型。默认关闭：fork 继承父会话对话，宿主让它留在父路由以复用 KV 缓存；开启后那段前缀会在新模型上重算一次。 |

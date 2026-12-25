@@ -30,7 +30,7 @@ A standalone [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-ha
 ### Three core capabilities
 
 1. **Multi-model distribution (`round-robin` sequential / `random`)** — with 2+ routes configured, decide how parallel subagents are spread: round-robin takes routes in list order and is predictable (10 subagents over 2 routes reliably yields 5/5); random has no fixed pattern. Distribution happens at **delegation time**; a single subagent never switches models mid-run because of the strategy.
-2. **Cross-provider failover** — when a subagent hits a **connection-class failure** (rate limit / quota / server / timeout / transport / empty response) or an **auth-class failure** (invalid/expired key: `AUTH`, `INVALID_CREDENTIAL`), it selects the next route from this plugin's `models` list. Candidates come from the whole list, so it **can fail over to a different vendor's model**. Auth failures switch too (with independent per-provider keys, one bad key must not kill the task), but **always emit a warning** naming the provider whose key was refused, so a misconfiguration is never silently masked. Exhaustion passes the real error through, and the main agent loop is never affected.
+2. **Cross-provider failover** — when a subagent hits a **connection-class failure** (rate limit / quota / server / timeout / transport / empty response) or an **auth-class failure** (invalid/expired key: `AUTH`, `INVALID_CREDENTIAL`), it selects the next route from this plugin's `models` list. Candidates come from the whole list, so it **can fail over to a different vendor's model**. Auth failures switch too (with independent per-provider keys, one bad key must not kill the task), but **always emit a warning** naming the provider whose key was refused, so a misconfiguration is never silently masked. **Quota exhaustion (`QUOTA` / `ACCOUNT_QUOTA`) needs no toggle and always switches.** Exhaustion passes the real error through, and the main agent loop is never affected.
    - ⚠️ **The semantics changed in host 0.2.2**: that release fixes the route at step preparation (`agent/request` may adjust controls only; changing provider/model throws), so **the step that failed can no longer be retried on another model**. The plugin now uses `agent.model.select()` to pre-select a healthy route for **subsequent steps/turns**, and surfaces the real error (quota/auth) for the current turn instead of the host's internal guard error. Hosts ≤0.2.1 still switch and retry in place.
 3. **Route visibility (for you *and* the subagent)** — two independent channels:
    - **UI rows (for you)**: the trajectory view and conversation view show "Current provider/model: `provider/model`"; a failover switch shows "Switched to", and a resumed session shows "Currently using".
@@ -179,8 +179,9 @@ While you pick a provider / model / reasoning effort, the panel validates the co
 When a subagent loop hits a connection-class failure, the plugin automatically switches to another model in the `models` list and retries by `strategy` — **subagents only; the main agent loop is never affected**.
 
 - **Trigger codes**: two families, either one switches.
-  - **Connection**: `RATE_LIMIT`, `QUOTA`, `ACCOUNT_QUOTA`, `SERVER`, `TIMEOUT`, `TRANSPORT`, `EMPTY_RESPONSE`, `STREAM_CLOSED`.
+  - **Connection**: `RATE_LIMIT`, `QUOTA`, `ACCOUNT_QUOTA`, `SERVER`, `TIMEOUT`, `TRANSPORT`, `EMPTY_RESPONSE`, `STREAM_CLOSED`, `INVALID_TOOL_ARGUMENTS`.
   - **Authentication**: `AUTH`, `INVALID_CREDENTIAL`. API keys are independent per provider, so one bad key must not kill the whole task — these **do** switch. Every authentication switch logs a **warn**, flagging that the provider's key may be invalid rather than silently hiding a misconfiguration.
+- **Quota exhaustion needs no switch**: on `QUOTA` / `ACCOUNT_QUOTA` the plugin **always switches, even with `failoverEnabled: false`** (issue #4). A subagent dispatched onto a model whose quota is gone fails every request before doing any work, so staying on that route is pointless. `failoverEnabled` only decides whether the other connection/auth failures switch.
 - **Queue**: with `round-robin`, switch to the next model in list order.
 - **Random**: with `random`, pick any model (without checking whether it was used before).
 - **Needs ≥ 2 models**: the feature is inert when `models` has fewer than 2 entries.
@@ -191,7 +192,7 @@ When a subagent loop hits a connection-class failure, the plugin automatically s
 - **Inherited `reasoningEffort` is dropped on switch**: after moving to a new provider/model, request at the default reasoning effort to avoid forcing the main model's effort onto a provider that does not support it.
 - **Run-sticky**: subsequent steps of the same subagent run stay on the switched model.
 - **Visible in trajectory**: the provider/model used for each request shows in the subagent's **trajectory view** — after a switch (including failover), a new row `Current provider/model: provider/model` appears, so you can confirm which model the retry/switch actually used.
-- This behavior is controlled by the `failoverEnabled` switch, default `true`:
+- This behavior is controlled by the `failoverEnabled` switch (default `true`, gating non-quota failures only; quota exhaustion always switches regardless of it):
 
 ```yaml
 - id: dsh-subagent-default-model
@@ -201,7 +202,7 @@ When a subagent loop hits a connection-class failure, the plugin automatically s
     models:
       - deepseek-v4-pro
       - deepseek-v4-flash
-    failoverEnabled: true # switch model by queue/strategy on connection failure
+    failoverEnabled: true # switch model by queue/strategy on non-quota connection failures (quota always switches)
 ```
 
 | Field | Type | Default | Description |
@@ -210,7 +211,7 @@ When a subagent loop hits a connection-class failure, the plugin automatically s
 | `model` | string | — | Single model ID, kept for backward compatibility. |
 | `models` | array | `[]` | List of string or `{ provider, model, reasoningEffort? }` entries. |
 | `strategy` | string | `round-robin` | Multi-model distribution strategy. |
-| `failoverEnabled` | boolean | `true` | Switch model by queue/strategy inside `models` on connection failure (subagents only). |
+| `failoverEnabled` | boolean | `true` | Switch model by queue/strategy inside `models` on non-quota connection/auth failures (subagents only). **Quota exhaustion (`QUOTA` / `ACCOUNT_QUOTA`) always switches regardless of this flag**. |
 | `injectRouteContext` | boolean | `true` | Inject one prompt line naming the live provider/model into the subagent's own context (subagents only; injected once the route is known). |
 | `reasoningEffort` | string | — | Optional per-route reasoning effort. The panel warns (without blocking the save) when the target model does not declare it. |
 

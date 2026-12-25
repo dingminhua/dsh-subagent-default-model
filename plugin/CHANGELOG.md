@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.4.1 (2026-12-25)
+
+### 额度耗尽自动切换不再需要开关（issue #4「额度耗尽 就不会自动切换模型了吗？」）
+
+子代理被派去跑一个额度已耗尽的模型时，**`QUOTA` / `ACCOUNT_QUOTA` 现在无论如何都会自动切换到 `models` 列表里的下一条路由**，不再受 `failoverEnabled` 约束。用户明确要求「子代理被派去跑一个已耗尽额度的模型，需要自动切换，不需要开关」：a subagent dispatched onto a dead-quota route fails every request before doing any work，把它留在那条路由上没有任何可取之处。
+
+- **只放开额度类**：`failoverEnabled` 仍然控制其余连接类 / 认证类失败（`RATE_LIMIT`、`SERVER`、…、`AUTH` 等），关闭时它们照旧不切换。开关默认仍是 `true`，字段与设置页复选框保持不变，只更新文案说明。`continueAfterFailover` / `maxAutoContinues` 与 `failoverEnabled` 是三个独立字段，本次**未改动**，默认值下（都开）额度切换仍会自动续跑让新路由真正被使用。
+- **实现**：`failoverView` 不再检查 `failoverEnabled`（它只负责「池里有没有至少两个不同路由」），新增 `failoverAllowedFor(state, code)` 作为唯一门禁：额度码恒真，其余看 `failoverEnabled !== false`。`agent/request-error` 的旧宿主路径、0.2.2+ 的 `switchForNextStep`（其内部重读 view 时不会再被开关挡掉）以及 `agent/request` 旧路径改写都走这一个判断。旧路径在 pending 记录里带上失败码，`agent/request` 重放前按该码再判一次，因此从失败到重建请求之间保存设置也能实时生效（非额度类关掉即不改写；额度类仍不受影响）。新增导出常量 `QUOTA_FAILOVER_CODES = ["QUOTA","ACCOUNT_QUOTA"]`。
+- **新增回归（9 条）**：`failoverEnabled: false` 时 `QUOTA` / `ACCOUNT_QUOTA` 在旧宿主路径仍返回 `{kind:"retry"}`；0.2.2+ 路径仍 `agent.model.select()` 到下一条；同条件下 `RATE_LIMIT` 仍不切换；可续跑子代理在开关关闭时仍被唤醒继续；不传任何开关（默认）时 quota 失败切换并续跑；旧路径重放前把设置保存为关闭，非额度类不再改写、额度类仍然改写。原「failover is inert when failoverEnabled is false」测试改为显式使用非额度码，保证开关对非额度码的含义没有悄悄改变。另在 `failover-codes.test.mjs` 加一条护栏：`QUOTA_FAILOVER_CODES` 必须恰好是 `QUOTA` 与 `ACCOUNT_QUOTA`，且两者都在触发码集合里（否则绕过开关的判断会变成死代码），并再跑一遍实际切换。
+- **UI**：设置页复选框文案改为「连接类或认证类失败时按队列与策略切换模型（额度耗尽始终自动切换，不受此开关影响）」，提示改为「需配置 ≥2 个模型」；英文同步。`DSM_CLIENT_BUILD` 递增为 `2026-12-25.1`。
+- **文档**：根目录与 `plugin/` 的中英四份 README 的触发码列表补上此前漏写的 `INVALID_TOOL_ARGUMENTS`，并写明额度类不受开关约束、仅 subagent 生效、仍需 ≥2 条路由、池耗尽仍放行真实错误。
+- **已知边界（未改）**：仍只作用于子代理，主代理循环不切换；`models` 只有 1 条（或全是同一条路由的重复）时没有候选可切；真实错误仍要等整池试完才放行；宿主在 `prepareRequest` 阶段（早于 `agent/request-error`）抛出的错误不经过本插件；个别 provider 把 402/403 归类为 `PERMISSION_DENIED`（宿主失败码词表里没有这个码），本次未把它加入切换集。
+
+### Tests
+
+`219 → 228`，`fail 0`、`skipped 0`。根目录 `integration.mjs` 21 pass、`prove.mjs` 1 pass。
+
 ## 2.4.0 (2026-12-13)
 
 ### 适配宿主 0.2.2-rc.5 → 0.3.0-rc.1

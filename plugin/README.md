@@ -23,15 +23,16 @@
 
 ### 功能二：跨供应商故障转移 —— 这条通了、那条不通，就换另一个供应商的模型
 
-开启 `failoverEnabled`（默认开启）后，子代理在运行中遇到**连接类失败**时，会自动在本插件的 `models` 列表内换一条路由重试：
+开启 `failoverEnabled`（默认开启）后，子代理在运行中遇到**连接类失败**时，会自动在本插件的 `models` 列表内换一条路由重试。**额度耗尽不需要开关**：`QUOTA` / `ACCOUNT_QUOTA` 即使 `failoverEnabled: false` 也始终自动切换（issue #4）——子代理被派去跑一个额度已耗尽的模型，每个请求在做事之前就会失败，留在该路由上没有意义。
 
 - **不区分供应商** —— 候选来自整个 `models` 列表，**跨 provider 生效**。主选 `deepseek-official/deepseek-v4-pro` 挂了，可以切到列表里另一个供应商的模型，而不只是在同一家换个型号。
 - **触发码分两类** ——
-  - **连接类**：`RATE_LIMIT`、`QUOTA`、`ACCOUNT_QUOTA`、`SERVER`、`TIMEOUT`、`TRANSPORT`、`EMPTY_RESPONSE`、`STREAM_CLOSED`。
+  - **连接类**：`RATE_LIMIT`、`QUOTA`、`ACCOUNT_QUOTA`、`SERVER`、`TIMEOUT`、`TRANSPORT`、`EMPTY_RESPONSE`、`STREAM_CLOSED`、`INVALID_TOOL_ARGUMENTS`。
   - **认证类**：`AUTH`、`INVALID_CREDENTIAL`（HTTP 401/403，密钥无效/过期/无权限）。
   - 认证类**也会切换**：当各家供应商密钥各自独立时，其中一家密钥失效不应该让整个任务死掉、而健康的供应商却在闲置。
   - **但切换时一定会打 warn 日志**，明确指出「该供应商的密钥可能无效」——这是刻意设计：允许切换是为了可用性，而**日志**保证这个配置问题不会被静默掩盖。
   - 其余失败码（如 `NO_ADAPTER`、`CONTEXT_WINDOW_EXCEEDED`、`IMAGE_OFFLOAD_REQUIRED`）**不切换**：换一家也会同样失败，切换只会掩盖真实错误。
+  - **额度类（`QUOTA` / `ACCOUNT_QUOTA`）不走开关**：无论 `failoverEnabled` 是否为 `false` 都切换；该开关只控制其余连接类/认证类失败是否切换。
 - **切换时丢弃继承的推理强度** —— 换到新 provider/model 后不沿用旧路由的 `reasoningEffort`，按目标自己的默认档位请求；否则目标模型可能因「不支持该强度」而直接拒绝请求，导致把剩余候选全部烧光。
 - **同一次运行内粘住** —— 切换后该子代理后续步骤继续跑在新模型上，不会每步来回跳。
 - **耗尽即放行** —— 列表内全部候选都试过仍失败，就抛出真实错误，不做无限重试。
@@ -207,7 +208,7 @@ semver.satisfies(runtimeVersion, range, { includePrerelease: true })
       - provider: other-provider  # 换一个供应商的模型
         model: gpt-5.6
     strategy: round-robin         # round-robin（顺序） | random（随机）
-    failoverEnabled: true         # 连接类失败时跨供应商切换
+    failoverEnabled: true         # 非额度连接失败时跨供应商切换（额度耗尽始终切换）
     injectRouteContext: true      # 把当前 provider/model 写进子代理上下文
 ```
 
@@ -243,7 +244,7 @@ CI 在 `ubuntu-latest`、`windows-latest`、`macos-latest` 三个平台上同时
 | `model` | string | — | 单模型 id（向后兼容）。 |
 | `models` | array | `[]` | 模型条目列表（string 或 `{provider, model, reasoningEffort?}` 对）。≥2 项时功能一、二才有意义。 |
 | `strategy` | string | `round-robin` | 功能一的分配策略：`round-robin`（顺序轮换）或 `random`（随机）。 |
-| `failoverEnabled` | boolean | `true` | 功能二：子代理连接类失败时在 `models` 列表内**跨供应商**切换模型（仅 subagent）。 |
+| `failoverEnabled` | boolean | `true` | 功能二：子代理遇到**非额度类**连接/认证失败时，在 `models` 列表内**跨供应商**切换模型（仅 subagent）。**额度耗尽（`QUOTA` / `ACCOUNT_QUOTA`）不受它约束，始终自动切换**。 |
 | `continueAfterFailover` | boolean | `true` | 功能二：切换后唤醒子代理再跑一轮，让选中的健康路由真正被用上。 |
 | `maxAutoContinues` | number | `2` | 功能二：单个子代理运行最多连续自动续跑几次；`0` 等于关闭。 |
 | `injectRouteContext` | boolean | `true` | 功能三通路二：向子代理**自己的上下文**注入一行「当前 provider/model」的真实提示词（仅 subagent）。 |
@@ -251,10 +252,10 @@ CI 在 `ubuntu-latest`、`windows-latest`、`macos-latest` 三个平台上同时
 
 ## 子代理连接失败自动切换
 
-开启 `failoverEnabled`（默认开启）后，子代理自身的循环遇到连接类失败时，插件会在 `models` 列表内按 `strategy` 自动切换模型并重试。完整说明见上文「[功能二：跨供应商故障转移](#功能二跨供应商故障转移--这条通了那条不通就换另一个供应商的模型)」，要点复述：
+开启 `failoverEnabled`（默认开启）后，子代理自身的循环遇到连接类失败时，插件会在 `models` 列表内按 `strategy` 自动切换模型并重试。**额度耗尽不需要开关**：`QUOTA` / `ACCOUNT_QUOTA` 即使 `failoverEnabled: false` 也始终自动切换。完整说明见上文「[功能二：跨供应商故障转移](#功能二跨供应商故障转移--这条通了那条不通就换另一个供应商的模型)」，要点复述：
 
 - **跨供应商** —— 候选是整个 `models` 列表，可以切到另一个 provider 的模型，不限于同一家换型号。
-- **触发码** —— 连接类：`RATE_LIMIT`、`QUOTA`、`ACCOUNT_QUOTA`、`SERVER`、`TIMEOUT`、`TRANSPORT`、`EMPTY_RESPONSE`、`STREAM_CLOSED`；认证类：`AUTH`、`INVALID_CREDENTIAL`（密钥无效/过期，会切换并打 warn 日志）。其余码不切换。
+- **触发码** —— 连接类：`RATE_LIMIT`、`QUOTA`、`ACCOUNT_QUOTA`、`SERVER`、`TIMEOUT`、`TRANSPORT`、`EMPTY_RESPONSE`、`STREAM_CLOSED`、`INVALID_TOOL_ARGUMENTS`；认证类：`AUTH`、`INVALID_CREDENTIAL`（密钥无效/过期，会切换并打 warn 日志）。其余码不切换。
 - `round-robin`：按列表顺序切到下一个模型（队列）。
 - `random`：随机挑一个模型（不判断之前是否用过）。
 - **需要 ≥ 2 个模型** —— 当 `models` 少于 2 项时本功能不生效。

@@ -140,7 +140,7 @@ test("failover NEVER touches the main (root-origin) agent loop", async () => {
 	}
 });
 
-test("failover is inert when failoverEnabled is false", async () => {
+test("failover is inert when failoverEnabled is false (non-quota connection code)", async () => {
 	const harness = await createHarness({
 			provider: "deepseek-official",
 			model: "deepseek-v4-pro",
@@ -150,6 +150,145 @@ test("failover is inert when failoverEnabled is false", async () => {
 	try {
 		const agent = makeAgent("sub-disabled");
 		assert.strictEqual(await dispatchRequestError(harness.root, agent), undefined);
+	} finally {
+		await disposeHarness(harness);
+	}
+});
+
+// ── issue #4: quota exhaustion must switch WITHOUT any switch ────────────────
+//
+// The user's report: 「额度耗尽 就不会自动切换模型了吗？」. They then clarified
+// the scenario and the requirement: a SUBAGENT dispatched onto a model whose
+// quota is exhausted must switch automatically, with no toggle to turn on.
+// `failoverEnabled: false` therefore does NOT stop a QUOTA / ACCOUNT_QUOTA
+// failure from moving to the next pool route — the opt-in flag gates the
+// connection-class codes only, because those are a judgement call (a transient
+// outage someone may prefer to see), while an exhausted quota makes every
+// request fail before doing any work.
+
+test("quota exhaustion switches even when failoverEnabled is false (legacy host path)", async () => {
+	const harness = await createHarness({
+		provider: "deepseek-official",
+		model: "deepseek-v4-pro",
+		models: ["deepseek-v4-pro", "deepseek-v4-flash"],
+		failoverEnabled: false
+	});
+	try {
+		const agent = makeAgent("sub-quota-disabled");
+		const action = await dispatchRequestError(harness.root, agent, {
+			failure: { message: "insufficient quota", code: "QUOTA" }
+		});
+		assert.deepEqual(action, { kind: "retry" }, "quota must switch with the flag off");
+		const seed = { provider: "deepseek-official", model: "deepseek-v4-pro" };
+		const config = await dispatchRequest(harness.root, agent, seed);
+		assert.deepEqual(config, { provider: "deepseek-official", model: "deepseek-v4-flash" });
+	} finally {
+		await disposeHarness(harness);
+	}
+});
+
+test("ACCOUNT_QUOTA also switches with failoverEnabled false (legacy host path)", async () => {
+	const harness = await createHarness({
+		provider: "deepseek-account",
+		model: "deepseek-v4-pro",
+		models: ["deepseek-v4-pro", "deepseek-v4-flash"],
+		failoverEnabled: false
+	});
+	try {
+		const agent = makeAgent("sub-account-quota-disabled", { provider: "deepseek-account" });
+		const action = await dispatchRequestError(harness.root, agent, {
+			provider: "deepseek-account",
+			failure: { message: "account balance exhausted", code: "ACCOUNT_QUOTA" }
+		});
+		assert.deepEqual(action, { kind: "retry" }, "account quota must switch with the flag off");
+	} finally {
+		await disposeHarness(harness);
+	}
+});
+
+test("a settings save between the failure and the rebuilt request is honoured for non-quota codes (legacy host path)", async () => {
+	// The legacy path records a pending route at `agent/request-error` and only
+	// rewrites the seed when the loop rebuilds the request. A save can land in
+	// between; turning failover off then must stop the reroute of a code the
+	// switch governs, or the opt-in would be bypassed by timing.
+	const harness = await createHarness({
+		provider: "deepseek-official",
+		model: "deepseek-v4-pro",
+		models: ["deepseek-v4-pro", "deepseek-v4-flash"],
+		failoverEnabled: true
+	});
+	try {
+		const agent = makeAgent("sub-save-off");
+		const action = await dispatchRequestError(harness.root, agent, {
+			failure: { message: "429", code: "RATE_LIMIT" }
+		});
+		assert.deepEqual(action, { kind: "retry" });
+		harness.fiber.config.failoverEnabled = false; // what a settings save does
+		const seed = { provider: "deepseek-official", model: "deepseek-v4-pro" };
+		assert.deepEqual(await dispatchRequest(harness.root, agent, seed), seed, "a save to off must stop the pending reroute");
+	} finally {
+		await disposeHarness(harness);
+	}
+});
+
+test("a settings save between the failure and the rebuilt request cannot stop a quota reroute (legacy host path)", async () => {
+	// The reverse: quota is exempt, so saving the switch off after the failure
+	// must not put the child back on the dead quota route.
+	const harness = await createHarness({
+		provider: "deepseek-official",
+		model: "deepseek-v4-pro",
+		models: ["deepseek-v4-pro", "deepseek-v4-flash"],
+		failoverEnabled: true
+	});
+	try {
+		const agent = makeAgent("sub-save-off-quota");
+		const action = await dispatchRequestError(harness.root, agent, {
+			failure: { message: "quota gone", code: "QUOTA" }
+		});
+		assert.deepEqual(action, { kind: "retry" });
+		harness.fiber.config.failoverEnabled = false;
+		assert.deepEqual(
+			await dispatchRequest(harness.root, agent, { provider: "deepseek-official", model: "deepseek-v4-pro" }),
+			{ provider: "deepseek-official", model: "deepseek-v4-flash" },
+			"quota stays exempt from the switch even when saved off mid-flight"
+		);
+	} finally {
+		await disposeHarness(harness);
+	}
+});
+
+test("quota exhaustion selects the next route with failoverEnabled false (0.2.2+ host path)", async () => {
+	const harness = await createHarness({
+		provider: "deepseek-official",
+		model: "deepseek-v4-pro",
+		models: ["deepseek-v4-pro", "deepseek-v4-flash"],
+		failoverEnabled: false
+	});
+	try {
+		const agent = makeStepRouteAgent("sub-quota-step-disabled");
+		const action = await dispatchRequestError(harness.root, agent, {
+			failure: { message: "quota used up", code: "QUOTA" }
+		});
+		assert.equal(action, undefined, "the real provider error still surfaces (the host fixes this step's route)");
+		assert.deepEqual(agent.selections, [{ provider: "deepseek-official", model: "deepseek-v4-flash" }]);
+	} finally {
+		await disposeHarness(harness);
+	}
+});
+
+test("a non-quota connection code still stays inert with failoverEnabled false (0.2.2+ host path)", async () => {
+	const harness = await createHarness({
+		provider: "deepseek-official",
+		model: "deepseek-v4-pro",
+		models: ["deepseek-v4-pro", "deepseek-v4-flash"],
+		failoverEnabled: false
+	});
+	try {
+		const agent = makeStepRouteAgent("sub-ratelimit-disabled");
+		await dispatchRequestError(harness.root, agent, {
+			failure: { message: "429", code: "RATE_LIMIT" }
+		});
+		assert.deepEqual(agent.selections, [], "the opt-in flag still gates RATE_LIMIT");
 	} finally {
 		await disposeHarness(harness);
 	}
@@ -735,6 +874,46 @@ test("a fork child is never woken: its inherited prefix would be billed again", 
 		finishTurn(agent);
 		await tick();
 		assert.strictEqual(agent.followups.length, 0);
+	} finally {
+		await disposeHarness(harness);
+	}
+});
+
+test("quota exhaustion still wakes the child for a continuation when failoverEnabled is false", async () => {
+	const harness = await createHarness({ ...SECTION_WITH_MODELS, failoverEnabled: false });
+	try {
+		const agent = makeContinuableAgent("sub-quota-continue-disabled");
+		const action = await dispatchRequestError(harness.root, agent, {
+			failure: { message: "quota exhausted", code: "QUOTA" }
+		});
+		assert.equal(action, undefined, "0.2.2+: the failed step ends with the real error");
+		assert.deepEqual(agent.selections, [{ provider: "deepseek-official", model: "deepseek-v4-flash" }]);
+		finishTurn(agent);
+		await tick();
+		assert.strictEqual(agent.followups.length, 1, "the switched quota route must actually be used");
+	} finally {
+		await disposeHarness(harness);
+	}
+});
+
+test("a quota-exhausted subagent with a 2-entry pool switches and continues on the other route", async () => {
+	// The end-to-end shape of issue #4: no flag is passed at all (the setting is
+	// absent → schema default). This is what a user who never touched the switch
+	// gets: the child is dispatched, hits quota, is switched, and is woken.
+	const harness = await createHarness({
+		provider: "deepseek-official",
+		models: ["deepseek-v4-pro", "deepseek-v4-flash"],
+		strategy: "round-robin"
+	});
+	try {
+		const agent = makeContinuableAgent("sub-quota-default");
+		await dispatchRequestError(harness.root, agent, {
+			failure: { message: "insufficient balance", code: "QUOTA" }
+		});
+		finishTurn(agent);
+		await tick();
+		assert.deepEqual(agent.selections, [{ provider: "deepseek-official", model: "deepseek-v4-flash" }], "no flags: the quota failure still switches");
+		assert.strictEqual(agent.followups.length, 1);
 	} finally {
 		await disposeHarness(harness);
 	}

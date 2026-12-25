@@ -193,6 +193,31 @@ test("a documented code must still exist in the host vocabulary", (t) => {
 	assert.deepEqual(stale, [], `documented codes the host no longer has: ${stale.join(", ")}`);
 });
 
+// ── issue #4: the quota codes are the UNCONDITIONAL ones ────────────────────
+
+test("the quota failover codes are exactly QUOTA and ACCOUNT_QUOTA, and both switch", async () => {
+	// `failoverAllowedFor()` bypasses `failoverEnabled` for the codes in
+	// `QUOTA_FAILOVER_CODES`, but the first gate in both failure paths still
+	// requires the code to be in FAILOVER_ELIGIBLE_CODES. If someone ever removed
+	// QUOTA/ACCOUNT_QUOTA from the trigger list, the unconditional exemption
+	// would silently become dead code with a green-looking bypass. Pin both ends.
+	assert.deepEqual([...plugin.QUOTA_FAILOVER_CODES].sort(), ["ACCOUNT_QUOTA", "QUOTA"]);
+	for (const code of plugin.QUOTA_FAILOVER_CODES) {
+		assert.equal(ELIGIBLE_CODES.has(code), true, `${code} is unconditionally exempt, so it must remain failover-eligible`);
+	}
+	const harness = await createHarness();
+	try {
+		for (const code of plugin.QUOTA_FAILOVER_CODES) {
+			const { switched, target } = await switchDecision(harness.root, code);
+			assert.equal(switched, true, `${code} must switch`);
+			assert.equal(target?.model, "deepseek-v4-flash", `${code} must move to the next pool entry`);
+		}
+	} finally {
+		await harness.fiber.dispose();
+		await harness.root.fiber.dispose();
+	}
+});
+
 // ── layer 2: what the plugin DOES with each code ──────────────────────────
 
 const SECTION = {

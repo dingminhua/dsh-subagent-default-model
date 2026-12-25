@@ -23,15 +23,16 @@ Note this decides **which route serves the next subagent**, chosen at **delegati
 
 ### Capability 2 — Cross-provider failover: if one provider is down, run on another provider's model
 
-With `failoverEnabled` (on by default), when a subagent hits a **connection-class failure** mid-run, the plugin retries on another route from its own `models` list:
+With `failoverEnabled` (on by default), when a subagent hits a **connection-class failure** mid-run, the plugin retries on another route from its own `models` list. **Quota exhaustion needs no switch**: `QUOTA` / `ACCOUNT_QUOTA` always switch, even with `failoverEnabled: false` (issue #4) — a subagent dispatched onto a model whose quota is gone fails every request before doing any work, so staying on that route is pointless.
 
 - **Provider-agnostic** — candidates come from the whole `models` list, so failover works **across providers**. If `deepseek-official/deepseek-v4-pro` dies, the subagent can fail over to a *different vendor's* model in the list — not merely another model ID from the same vendor.
 - **Two classes of trigger code** —
-  - **Connection-class**: `RATE_LIMIT`, `QUOTA`, `ACCOUNT_QUOTA`, `SERVER`, `TIMEOUT`, `TRANSPORT`, `EMPTY_RESPONSE`, `STREAM_CLOSED`.
+  - **Connection-class**: `RATE_LIMIT`, `QUOTA`, `ACCOUNT_QUOTA`, `SERVER`, `TIMEOUT`, `TRANSPORT`, `EMPTY_RESPONSE`, `STREAM_CLOSED`, `INVALID_TOOL_ARGUMENTS`.
   - **Auth-class**: `AUTH`, `INVALID_CREDENTIAL` (HTTP 401/403 — an invalid, expired, or unauthorised key).
   - Auth-class failures **do** switch: when each provider holds its own credentials, one bad key must not kill the whole delegation while healthy providers sit unused.
   - **But an auth switch always emits a warning** naming the provider whose key was refused. That is deliberate: switching buys resilience, and the **log line** is what keeps the misconfiguration from being silently hidden.
   - Other codes (e.g. `NO_ADAPTER`, `CONTEXT_WINDOW_EXCEEDED`, `IMAGE_OFFLOAD_REQUIRED`) do **not** switch: another provider would fail identically, so switching would only bury the real error.
+  - **Quota codes (`QUOTA` / `ACCOUNT_QUOTA`) ignore the toggle**: they switch whether `failoverEnabled` is `true` or `false`; that flag controls only the other connection/auth failures.
 - **Inherited reasoning strength is dropped** — after switching, the new provider/model is not sent the previous route's `reasoningEffort`; it resolves its own default. Otherwise a target that rejects that level can fail every request and burn through all remaining candidates.
 - **Sticky within a run** — after a switch, later steps of that same subagent stay on the new model instead of flip-flopping every step.
 - **Exhaustion passes the real error through** — once every candidate in the list has been tried, the real error surfaces; there is no infinite retry.
@@ -207,7 +208,7 @@ You can also edit the profile patch `~/.dsh/profiles/<profile>/cordis.patch.yml`
       - provider: other-provider     # a model from another vendor
         model: gpt-5.6
     strategy: round-robin              # round-robin (sequential) | random
-    failoverEnabled: true              # switch across providers on connection failures
+    failoverEnabled: true              # switch across providers on non-quota connection failures (quota always switches)
     injectRouteContext: true           # write the live provider/model into each subagent's context
 ```
 
@@ -229,7 +230,7 @@ To pin a **single** model, use `model` instead of `models` (never both in the sa
 | `model` | string | — | Single model id (backward compatible). |
 | `models` | array | `[]` | List of model entries (string or `{provider, model, reasoningEffort?}` pair). Only meaningful for Capabilities 1 and 2 with 2+ entries. |
 | `strategy` | string | `round-robin` | Capability 1's distribution strategy: `round-robin` (sequential) or `random`. |
-| `failoverEnabled` | boolean | `true` | Capability 2: switch models **across providers** inside the `models` list when a subagent hits a connection failure (subagents only). |
+| `failoverEnabled` | boolean | `true` | Capability 2: switch models **across providers** inside the `models` list when a subagent hits a **non-quota** connection/auth failure (subagents only). **Quota exhaustion (`QUOTA` / `ACCOUNT_QUOTA`) ignores this flag and always switches**. |
 | `continueAfterFailover` | boolean | `true` | Capability 2: wake the subagent for one more turn after a switch, so the selected healthy route is actually used. |
 | `maxAutoContinues` | number | `2` | Capability 2: maximum consecutive automatic continuations per subagent run; `0` disables it. |
 | `injectRouteContext` | boolean | `true` | Capability 3 channel 2: inject a real one-line prompt stating the live provider/model into each subagent’s **own context** (subagents only). |
@@ -251,10 +252,10 @@ CI runs the same suite on `ubuntu-latest`, `windows-latest`, and `macos-latest`,
 
 ## Subagent connection-failure failover
 
-With `failoverEnabled` on (the default), when a subagent's own loop hits a connection-class failure, the plugin automatically switches models inside the `models` list and retries, following `strategy`. See [Capability 2](#capability-2--cross-provider-failover-if-one-provider-is-down-run-on-another-providers-model) above for the full account; the key points:
+With `failoverEnabled` on (the default), when a subagent's own loop hits a connection-class failure, the plugin automatically switches models inside the `models` list and retries, following `strategy`. **Quota exhaustion needs no switch**: `QUOTA` / `ACCOUNT_QUOTA` always switch, even with `failoverEnabled: false`. See [Capability 2](#capability-2--cross-provider-failover-if-one-provider-is-down-run-on-another-providers-model) above for the full account; the key points:
 
 - **Cross-provider** — candidates are the whole `models` list, so it can fail over to a model from another provider, not just another model ID from the same vendor.
-- **Trigger codes** — connection-class: `RATE_LIMIT`, `QUOTA`, `ACCOUNT_QUOTA`, `SERVER`, `TIMEOUT`, `TRANSPORT`, `EMPTY_RESPONSE`, `STREAM_CLOSED`; auth-class: `AUTH`, `INVALID_CREDENTIAL` (invalid/expired key — switches, with a warning). Other codes do not switch.
+- **Trigger codes** — connection-class: `RATE_LIMIT`, `QUOTA`, `ACCOUNT_QUOTA`, `SERVER`, `TIMEOUT`, `TRANSPORT`, `EMPTY_RESPONSE`, `STREAM_CLOSED`, `INVALID_TOOL_ARGUMENTS`; auth-class: `AUTH`, `INVALID_CREDENTIAL` (invalid/expired key — switches, with a warning). Other codes do not switch.
 - `round-robin`: advance to the next model in the list (the queue).
 - `random`: pick any model (without checking whether it was used before).
 - **Needs ≥ 2 models** — with fewer than 2 entries in `models`, the feature is inactive.

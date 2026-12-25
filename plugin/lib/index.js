@@ -34,7 +34,9 @@ import z from "@deepseek-ai/schemastery";
  * response) — transparently retries that request on another model from the
  * SAME `models` list, following the SAME `strategy` (round-robin advances
  * through the list as a queue; random picks any entry without checking whether
- * it was used before). The gate is `agent.session.header.origin ===
+ * it was used before). QUOTA EXHAUSTION IS THE EXCEPTION TO THE OPT-IN: a
+ * `QUOTA` / `ACCOUNT_QUOTA` failure switches even when `failoverEnabled` is
+ * `false` (issue #4 — no switch asked for). The gate is `agent.session.header.origin ===
  * "subagent"` (the durable marker every subagent child session carries), so the
  * MAIN agent's loop is never touched: failover is strictly subagent-only by
  * construction. Per-subagent state is cleaned on `agent/disposed`, so a broken
@@ -123,7 +125,7 @@ const SUBAGENT_DEFAULT_MODEL_SETTINGS_SCHEMA = z.object({
 	model: volatileField(z.string().default("").description("Default model id; the single-model form, backward compatible")),
 	models: volatileField(z.array(MODEL_ENTRY).default([]).description("Multi-model list; picked per strategy on every delegation")),
 	strategy: volatileField(z.union([z.const("round-robin"), z.const("random")]).default("round-robin").description("How to pick from `models`")),
-	failoverEnabled: volatileField(z.boolean().default(true).description("Retry a subagent request on another pool model after a connection failure")),
+	failoverEnabled: volatileField(z.boolean().default(true).description("Switch a subagent to another pool model after a connection-class failure; quota exhaustion always switches regardless of this flag")),
 	// Tell the SUBAGENT which provider/model it is actually running on, by
 	// injecting one text line into its own context. Default ON: without it a
 	// subagent cannot answer "which model are you?" because the route is chosen
@@ -219,6 +221,16 @@ const WRAPPED = Symbol.for("dsh-subagent-default-model.wrapped");
  *   host's own default retry policy retries it too, so a pool switch is the
  *   same class of recovery and is justified here.
  *
+ * QUOTA CODES BYPASS THE OPT-IN SWITCH. The user asked for quota exhaustion to
+ * fail over without any toggle (issue #4): "子代理被派去跑一个已耗尽额度的
+ * 模型，需要自动切换，不需要开关". A subagent dispatched onto a model whose
+ * quota is gone is the degenerate case — every request fails before doing any
+ * work, and keeping the switch as an opt-in would leave that dead route in use
+ * precisely for the user who never turned the feature on. So `failoverEnabled`
+ * is consulted ONLY for the non-quota codes in this list (see
+ * `failoverView` / `failoverAllowedFor`); `QUOTA` / `ACCOUNT_QUOTA` always
+ * switch, when the `models` pool holds a second distinct entry.
+ *
  * Deliberately still absent:
  *
  * - `CONTENT_REFUSED` — the provider's safety review rejected the content.
@@ -247,6 +259,35 @@ const FAILOVER_TRIGGER_CODES = [
 	"STREAM_CLOSED",
 	"INVALID_TOOL_ARGUMENTS"
 ];
+
+/**
+ * The quota-exhaustion codes, which fail over UNCONDITIONALLY (issue #4).
+ *
+ * `failoverEnabled` (`false` = off) used to gate this whole feature. It still
+ * gates the connection-class codes below, but NOT these two: a subagent sent to
+ * a model whose quota is exhausted cannot succeed on it, and the user asked for
+ * that switch to need no switch at all. They are kept as a separate exported
+ * list so tests and docs have one place to read.
+ */
+export const QUOTA_FAILOVER_CODES = Object.freeze(["QUOTA", "ACCOUNT_QUOTA"]);
+
+/** True when this failure code is a quota-exhaustion code. */
+function isQuotaFailure(code) {
+	return QUOTA_FAILOVER_CODES.includes(code);
+}
+
+/**
+ * Whether THIS failure code may switch, under the live settings.
+ *
+ * Quota exhaustion always may (see `QUOTA_FAILOVER_CODES`). Every other code is
+ * opt-in through `failoverEnabled`, whose default is ON. Kept as one function
+ * so the two `agent/request-error` paths and the pre-0.2.2 route rewrite cannot
+ * drift apart on the gate.
+ */
+function failoverAllowedFor(state, code) {
+	if (isQuotaFailure(code)) return true;
+	return state.getSection?.()?.failoverEnabled !== false;
+}
 
 /**
  * Auth failures, handled SEPARATELY from the connection codes above.
@@ -429,11 +470,17 @@ function applyDefaultModelFor(ctx, state, request, provider) {
 
 // ── subagent-only error failover ─────────────────────────────────────────────
 
-/** Read the live failover view: the `models` list as the switch pool and the strategy. */
+/**
+ * Read the live failover view: the `models` list as the switch pool and the
+ * strategy.
+ *
+ * Deliberately does NOT check `failoverEnabled`: quota-exhaustion failures must
+ * switch even when that opt-in flag is false (issue #4). The caller decides
+ * per failure code through `failoverAllowedFor(state, code)`.
+ */
 function failoverView(state) {
 	const section = state.getSection?.();
 	if (section === void 0 || section === null) return void 0;
-	if (section.failoverEnabled === false) return void 0;
 	// Deduplicate by provider+model.
 	//
 	// A pool such as `["a", "a"]` — or two entries that happen to resolve to the
@@ -571,6 +618,9 @@ async function switchForNextStep(ctx, state, pending, payload, next, onSwitched)
 	// Someone downstream (llm-retry) is recovering this request: leave the
 	// route alone, since the failure may be transient.
 	if (downstream?.kind === "retry") return downstream;
+	// Quota exhaustion always switches (issue #4); every other code only when
+	// the opt-in `failoverEnabled` flag is not false.
+	if (!failoverAllowedFor(state, failure?.code)) return downstream;
 	// Re-read the view: the settings may have changed while we awaited.
 	const view = failoverView(state);
 	if (view === void 0) return downstream;
@@ -717,6 +767,11 @@ function installFailover(ctx, state, onSwitched) {
 		if (signal?.aborted) return next();
 		if (!isSubagentAgent(agent)) return next();
 		if (failure === void 0 || !FAILOVER_ELIGIBLE_CODES.includes(failure.code)) return next();
+		// Quota exhaustion is ALWAYS switched (issue #4): the opt-in flag gates
+		// only the non-quota codes. Checked before the view so a disabled
+		// failover section cannot block it either (the view no longer filters on
+		// the flag at all).
+		if (!failoverAllowedFor(state, failure.code)) return next();
 		// 0.2.2+ fixed the route for the whole step, so the route cannot be
 		// swapped on the retry this hook used to request. See
 		// `switchForNextStep` for what replaces it.
@@ -745,7 +800,12 @@ function installFailover(ctx, state, onSwitched) {
 		pending.set(agent.id, {
 			index,
 			tried,
-			count: (current?.count ?? 0) + 1
+			count: (current?.count ?? 0) + 1,
+			// Remember WHAT failed: between this failure and the rebuilt
+			// `agent/request`, a settings save may turn non-quota failover off.
+			// The rebuilt request asks the same gate again so a saved "off"
+			// actually stops the reroute (quota stays exempt).
+			code: failure.code
 		});
 		ctx.logger.warn(
 			`[dsh-subagent-default-model] subagent %s failed with %s on turn %d step %d; switching to %s/%s (attempt %d/%d, strategy=%s)`,
@@ -802,6 +862,10 @@ function installFailover(ctx, state, onSwitched) {
 		if (fixesStepRoute(agent)) return next();
 		const current = pending.get(agent.id);
 		if (current === void 0) return next();
+		// Re-check the gate from the FAILURE code: the settings may have been
+		// saved off while the failed step was unwinding. Quota stays exempt, so
+		// that a late save cannot resurrect a dead quota route.
+		if (!failoverAllowedFor(state, current.code)) return next();
 		const target = view.entries[current.index];
 		if (target === void 0) return next();
 		const seed = await next();

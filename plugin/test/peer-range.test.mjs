@@ -106,14 +106,21 @@ const EXPECTED_RANGE = /^>=\s*0\.1\.7-rc\.1\s*<\s*0\.4\.0-0$/;
  * `<0.3.0-0` admitted all of them, so they were shippable hosts; the delta is
  * reviewed here guide by guide and they are listed as reviewed, not guessed.
  *
- * `0.3.0-rc.1` is what runs here now (installed 2026-12-13).
+ * `0.3.0-rc.1` was reviewed guide by guide on 2026-12-13 (two real breaks:
+ * the peer ceiling and `INVALID_TOOL_ARGUMENTS`, plus the `models` Remote
+ * migration in the client). `0.3.0-rc.2` followed on 2026-12-14 with only
+ * Computer-Use guides. `0.3.0-rc.3`/`rc.4`/`rc.5` (installed 2026-12-25) add
+ * no new upgrade-guide directory beyond `v0.3.0-rc.2`, and the rc.5 source
+ * still carries every landmark the plugin depends on; they are listed as
+ * reviewed so a machine on any of those three hosts passes the same suite.
+ * `0.3.0-rc.5` is what runs here now.
  */
 const ADMITTED_HOST_VERSIONS = [
 	"0.2.0-rc.1", "0.2.0-rc.2", "0.2.0",
 	"0.2.1-rc.1", "0.2.1-rc.2", "0.2.1-rc.3", "0.2.1-rc.4", "0.2.1-rc.5", "0.2.1",
 	"0.2.2-rc.1", "0.2.2-rc.2", "0.2.2-rc.3", "0.2.2-rc.4", "0.2.2-rc.5",
 	"0.2.3-alpha.1", "0.2.3-alpha.2", "0.2.3-alpha.3", "0.2.3-alpha.4",
-	"0.3.0-alpha.1", "0.3.0-rc.1"
+	"0.3.0-alpha.1", "0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.3", "0.3.0-rc.4", "0.3.0-rc.5"
 ];
 
 /** The exact options `dsh-app-boot` passes to `semver.satisfies`. */
