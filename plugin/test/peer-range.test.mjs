@@ -7,7 +7,7 @@
 // the settings surface. 0.1.6 and older hosts are no longer supported, so every
 // peer range pins the `>=0.1.7-rc.1` floor.
 //
-// ── WHY THE CEILING IS `<0.4.0-0` AND NOT `<0.3.0-0` ─────────────────────────
+// ── WHY THE CEILING IS `<0.5.0-0` ───────────────────────────────────────────
 //
 // The ceiling was `<0.2.0` while only the 0.1.7 line existed. That range is a
 // trap, because the HOST does not evaluate it with default semver options.
@@ -25,11 +25,17 @@
 //
 // `<0.3.0-0` stated that intent for the 0.2.x line, but it also excluded the
 // whole 0.3.x line — including the running `0.3.0-rc.1` — once that line
-// shipped. The ceiling is now `<0.4.0-0`: admit 0.1.7+, the entire 0.2.x line
-// AND the entire 0.3.x line (prereleases and stable releases alike), and stop
-// before 0.4.0. The `-0` suffix is still what excludes the NEXT line's
-// prerelease (`0.4.0-rc.1`), which plain `<0.4.0` would admit under
-// `includePrerelease`.
+// shipped.
+//
+// `0.4.0-rc.1` (installed 2026-12-27) changed the failure-event contract:
+// `agent/request-error` was REMOVED and the loop now dispatches the broader
+// `agent/request-finish` after every attempt. The plugin's failover listener
+// was migrated to that event (with the 0.4.0 payload shape: `reason.failure` /
+// `config.provider`), so the 0.4.x line is now admitted too. The ceiling is
+// `<0.5.0-0`: admit 0.1.7+, the entire 0.2.x, 0.3.x and 0.4.x lines
+// (prereleases and stable releases alike), and stop before 0.5.0. The `-0`
+// suffix is still what excludes the NEXT line's prerelease (`0.5.0-rc.1`),
+// which plain `<0.5.0` would admit under `includePrerelease`.
 //
 // The earlier version of this file modelled semver by hand with the
 // prerelease-tuple rule ALWAYS on — i.e. with the host's actual options absent.
@@ -50,8 +56,8 @@ import { HOST_HOMES, findRunningHostVersion, readFileFromAsar } from "../test-he
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const PEERS = Object.keys(pkg.peerDependencies ?? {});
 
-/** The range every peer must declare: 0.1.7 floor, stop before 0.4.0. */
-const EXPECTED_RANGE = /^>=\s*0\.1\.7-rc\.1\s*<\s*0\.4\.0-0$/;
+/** The range every peer must declare: 0.1.7 floor, stop before 0.5.0. */
+const EXPECTED_RANGE = /^>=\s*0\.1\.7-rc\.1\s*<\s*0\.5\.0-0$/;
 
 /**
  * Every host version this plugin is actually developed against.
@@ -113,14 +119,25 @@ const EXPECTED_RANGE = /^>=\s*0\.1\.7-rc\.1\s*<\s*0\.4\.0-0$/;
  * no new upgrade-guide directory beyond `v0.3.0-rc.2`, and the rc.5 source
  * still carries every landmark the plugin depends on; they are listed as
  * reviewed so a machine on any of those three hosts passes the same suite.
- * `0.3.0-rc.5` is what runs here now.
+ *
+ * `0.4.0-alpha.1` … `0.4.0-rc.1` (installed 2026-12-27) are the 0.4.x line
+ * crossed by the 0.3.0-rc.5 → 0.4.0-rc.1 upgrade. ONE real break reaches this
+ * plugin: from `0.4.0-alpha.1` the loop REMOVED `agent/request-error` and
+ * dispatches `agent/request-finish` after every attempt, with the failure at
+ * `reason.failure` and the provider at `config.provider`. The failover
+ * listener was migrated to handle both events; the other host landmarks the
+ * three capabilities rely on (`startActivation` flat spec, `agent.model.select`,
+ * `agent.followup`, `agent/status`, `agent/pre-step` — unchanged) were checked
+ * against the installed rc.1 source. All four releases are listed as reviewed.
+ * `0.4.0-rc.1` is what runs here now.
  */
 const ADMITTED_HOST_VERSIONS = [
 	"0.2.0-rc.1", "0.2.0-rc.2", "0.2.0",
 	"0.2.1-rc.1", "0.2.1-rc.2", "0.2.1-rc.3", "0.2.1-rc.4", "0.2.1-rc.5", "0.2.1",
 	"0.2.2-rc.1", "0.2.2-rc.2", "0.2.2-rc.3", "0.2.2-rc.4", "0.2.2-rc.5",
 	"0.2.3-alpha.1", "0.2.3-alpha.2", "0.2.3-alpha.3", "0.2.3-alpha.4",
-	"0.3.0-alpha.1", "0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.3", "0.3.0-rc.4", "0.3.0-rc.5"
+	"0.3.0-alpha.1", "0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.3", "0.3.0-rc.4", "0.3.0-rc.5",
+	"0.4.0-alpha.1", "0.4.0-alpha.2", "0.4.0-alpha.3", "0.4.0-rc.1"
 ];
 
 /** The exact options `dsh-app-boot` passes to `semver.satisfies`. */
@@ -267,10 +284,11 @@ test("the fallback implements the HOST's includePrerelease semantics, not bare s
 		"and it REJECTS stable 0.2.0 — the P0 inversion the bare-options model got backwards"
 	);
 	// The ceiling actually adopted must behave the other way round.
-	const adopted = ">=0.1.7-rc.1 <0.4.0-0";
+	const adopted = ">=0.1.7-rc.1 <0.5.0-0";
 	assert.equal(satisfiesFallback(adopted, "0.2.0"), true, "the adopted ceiling admits stable 0.2.0");
-	assert.equal(satisfiesFallback(adopted, "0.3.0-rc.1"), true, "the adopted ceiling admits the running 0.3.0 prerelease");
-	assert.equal(satisfiesFallback(adopted, "0.4.0-rc.1"), false, "the -0 suffix still refuses the next line's prerelease");
+	assert.equal(satisfiesFallback(adopted, "0.3.0-rc.1"), true, "the adopted ceiling admits the 0.3.0 line");
+	assert.equal(satisfiesFallback(adopted, "0.4.0-rc.1"), true, "the adopted ceiling admits the 0.4.0 prerelease");
+	assert.equal(satisfiesFallback(adopted, "0.5.0-rc.1"), false, "the -0 suffix still refuses the next line's prerelease");
 });
 
 test("the fallback agrees with the real semver when that package is available", () => {
@@ -288,6 +306,7 @@ test("the fallback agrees with the real semver when that package is available", 
 		">=0.1.7-rc.1 <0.3.0",
 		">=0.1.7-rc.1 <0.3.0-0",
 		">=0.1.7-rc.1 <0.4.0-0",
+		">=0.1.7-rc.1 <0.5.0-0",
 		"0.1.7-rc.1",
 		">0.1.7",
 		"<=0.2.0",
@@ -297,7 +316,7 @@ test("the fallback agrees with the real semver when that package is available", 
 	const versions = [
 		"0.1.6", "0.1.7-alpha.1", "0.1.7-rc.1", "0.1.7-rc.2", "0.1.7", "0.1.8-rc.1",
 		"0.1.8", "0.2.0-rc.1", "0.2.0-rc.2", "0.2.0", "0.2.1", "0.2.5-rc.1",
-		"0.3.0-rc.1", "0.3.0", "0.3.1", "0.4.0", "1.0.0"
+		"0.3.0-rc.1", "0.3.0", "0.3.1", "0.4.0-rc.1", "0.4.0", "0.4.1", "0.5.0-rc.1", "0.5.0", "1.0.0"
 	];
 	for (const range of ranges) {
 		for (const version of versions) {
@@ -323,14 +342,14 @@ test("the fallback refuses grammar it does not implement instead of answering", 
 	}
 });
 
-test("every declared @deepseek-ai peer pins the 0.1.7-rc.1 floor and the 0.4.0 ceiling", () => {
+test("every declared @deepseek-ai peer pins the 0.1.7-rc.1 floor and the 0.5.0 ceiling", () => {
 	assert.ok(PEERS.length > 0, "expected at least one declared peer");
 	for (const peer of PEERS) {
 		const range = pkg.peerDependencies[peer];
 		assert.match(
 			range,
 			EXPECTED_RANGE,
-			`${peer} must declare >=0.1.7-rc.1 <0.4.0-0 (0.1.7 floor, admit the whole 0.2.x and 0.3.x lines)`
+			`${peer} must declare >=0.1.7-rc.1 <0.5.0-0 (0.1.7 floor, admit the whole 0.2.x, 0.3.x and 0.4.x lines)`
 		);
 	}
 });
@@ -372,9 +391,9 @@ test("REGRESSION: the whole 0.2.x line is admitted, stable release included", ()
 
 test("the range excludes the next major line, prereleases included", () => {
 	const range = pkg.peerDependencies["@deepseek-ai/dsh-settings"];
-	// `0.4.0-rc.1` is why the ceiling is `<0.4.0-0`: plain `<0.4.0` would admit
+	// `0.5.0-rc.1` is why the ceiling is `<0.5.0-0`: plain `<0.5.0` would admit
 	// it under `includePrerelease`, silently widening support to an unreviewed line.
-	for (const version of ["0.4.0-rc.1", "0.4.0", "0.4.1", "1.0.0"]) {
+	for (const version of ["0.5.0-rc.1", "0.5.0", "0.5.1", "1.0.0"]) {
 		assert.equal(satisfies(range, version), false, `expected ${version} to be excluded`);
 	}
 });

@@ -1155,9 +1155,11 @@ test("apply() installs the auto-continue engine exactly once", async () => {
 		// injector = three `agent/disposed` cleanup listeners. A second
 		// `installAutoContinue` would make it four.
 		assert.strictEqual(registered.filter((n) => n === "agent/disposed").length, 3);
-		// Exactly one failure waterfall: the auto-continue engine hooks the
-		// request-error feed only through the callback the failover path invokes.
+		// Exactly one failure waterfall per host generation: DSH <= 0.3.x feeds
+		// the plugin through `agent/request-error`, 0.4.0+ through
+		// `agent/request-finish`. A second copy of either would switch twice.
 		assert.strictEqual(registered.filter((n) => n === "agent/request-error").length, 1);
+		assert.strictEqual(registered.filter((n) => n === "agent/request-finish").length, 1);
 	} finally {
 		await fiber.dispose();
 		await root.fiber.dispose();
@@ -1271,3 +1273,256 @@ test("a SUPPRESSED wake does not spend the run's continuation budget", async () 
 	}
 });
 
+
+// ── DSH 0.4.0+: `agent/request-error` was REMOVED and replaced by ───────────
+// ── `agent/request-finish`, dispatched after EVERY attempt ────────────────────
+//
+// The 0.4.0 loop (`dsh-agent-loop`) no longer dispatches `agent/request-error`
+// at all. It dispatches `agent/request-finish` after every attempt, successful
+// ones included, with `reason: { kind: "error" | "aborted", failure }` for a
+// failure and `config.provider` naming the provider. A listener that retried
+// without inspecting `reason.kind` would resend a successful request forever,
+// so these tests pin the success path as hard as the failure path.
+
+/** Drive one `agent/request-finish` waterfall (the DSH 0.4.0+ loop dispatch). */
+function dispatchRequestFinish(ctx, agent, {
+	turn = 1,
+	step = 1,
+	provider = "deepseek-official",
+	model = "deepseek-v4-pro",
+	reason = { kind: "error", failure: { message: "boom", code: "RATE_LIMIT" } },
+	downstream = undefined,
+	config = undefined,
+	signal = new AbortController().signal
+} = {}) {
+	return ctx.waterfall("agent/request-finish", {
+		agent,
+		turn,
+		step,
+		attemptId: "attempt-1",
+		config: config ?? { provider, model },
+		reason,
+		startTime: 1770000000000,
+		endTime: 1770000000001,
+		signal
+	}, () => Promise.resolve(downstream));
+}
+
+test("0.4.0: a failed request-finish (reason.failure) selects the next route", async () => {
+	const harness = await createHarness(SECTION_WITH_MODELS);
+	try {
+		const agent = makeStepRouteAgent("sub-finish-error");
+		const action = await dispatchRequestFinish(harness.root, agent, {
+			reason: { kind: "error", failure: { message: "quota gone", code: "QUOTA" } }
+		});
+		// The step's route is fixed, so the real error surfaces and the NEXT step
+		// picks the recorded selection.
+		assert.strictEqual(action, undefined);
+		assert.deepEqual(agent.selections, [{ provider: "deepseek-official", model: "deepseek-v4-flash" }]);
+	} finally {
+		await disposeHarness(harness);
+	}
+});
+
+test("0.4.0: a SUCCESSFUL request-finish never switches, retries, or spends the pool", async () => {
+	const harness = await createHarness({
+		...SECTION_WITH_MODELS,
+		models: ["deepseek-v4-pro", "deepseek-v4-flash", "deepseek-v4-lite"]
+	});
+	try {
+		const agent = makeStepRouteAgent("sub-finish-stop");
+		for (const kind of ["stop"]) {
+			const action = await dispatchRequestFinish(harness.root, agent, { reason: { kind }, downstream: "kept" });
+			assert.strictEqual(action, "kept", "a success must pass the downstream value through untouched");
+		}
+		// Retrying on a success would loop forever (the loop would resend, succeed,
+		// and dispatch finish again); the pool must stay completely untouched.
+		assert.deepEqual(agent.selections, [], "a successful attempt must never select another route");
+		// The pool guard also proves nothing was recorded internally: a later real
+		// failure still gets the full pool.
+		await dispatchRequestFinish(harness.root, agent, {
+			reason: { kind: "error", failure: { message: "x", code: "RATE_LIMIT" } }
+		});
+		await dispatchRequestFinish(harness.root, agent, {
+			step: 2,
+			reason: { kind: "error", failure: { message: "x", code: "RATE_LIMIT" } }
+		});
+		assert.equal(agent.selections.length, 2, "successes must not have consumed any pool entry");
+	} finally {
+		await disposeHarness(harness);
+	}
+});
+
+test("0.4.0: request-finish reasons that are neither error nor aborted pass through", async () => {
+	const harness = await createHarness(SECTION_WITH_MODELS);
+	try {
+		const agent = makeStepRouteAgent("sub-finish-other");
+		// Any future non-failure kind (e.g. a length/refusal outcome) must be left
+		// to the host; only an explicit error/aborted outcome belongs to failover.
+		for (const reason of [{ kind: "length" }, { kind: "tool-calls" }, { kind: "unknown" }, {}]) {
+			const action = await dispatchRequestFinish(harness.root, agent, { reason, downstream: "passthrough" });
+			assert.strictEqual(action, "passthrough", `reason ${JSON.stringify(reason)} must pass through`);
+		}
+		assert.deepEqual(agent.selections, []);
+	} finally {
+		await disposeHarness(harness);
+	}
+});
+
+test("0.4.0: an ERROR reason without a failure is passed through", async () => {
+	const harness = await createHarness(SECTION_WITH_MODELS);
+	try {
+		const agent = makeStepRouteAgent("sub-finish-nofailure");
+		const action = await dispatchRequestFinish(harness.root, agent, { reason: { kind: "error" } });
+		assert.strictEqual(action, undefined);
+		assert.deepEqual(agent.selections, [], "without a failure code there is nothing to classify");
+	} finally {
+		await disposeHarness(harness);
+	}
+});
+
+test("0.4.0: an ABORTED reason with a non-aborted signal switches using its failure", async () => {
+	const harness = await createHarness(SECTION_WITH_MODELS);
+	try {
+		const agent = makeStepRouteAgent("sub-finish-aborted");
+		// The host dispatches `{ kind: "aborted", failure }` for an adapter throw
+		// classified as ABORTED even when the caller's signal was not aborted;
+		// that is a real provider failure and must still fail over.
+		await dispatchRequestFinish(harness.root, agent, {
+			reason: { kind: "aborted", failure: { message: "closed", code: "TRANSPORT" } }
+		});
+		assert.deepEqual(agent.selections, [{ provider: "deepseek-official", model: "deepseek-v4-flash" }]);
+	} finally {
+		await disposeHarness(harness);
+	}
+});
+
+test("0.4.0: a cancel (aborted signal) never switches, even with a failure attached", async () => {
+	const harness = await createHarness(SECTION_WITH_MODELS);
+	try {
+		const agent = makeStepRouteAgent("sub-finish-cancelled");
+		const controller = new AbortController();
+		controller.abort();
+		await dispatchRequestFinish(harness.root, agent, {
+			reason: { kind: "aborted", failure: { message: "cancelled", code: "QUOTA" } },
+			signal: controller.signal
+		});
+		assert.deepEqual(agent.selections, [], "a user cancel is not a provider failure");
+	} finally {
+		await disposeHarness(harness);
+	}
+});
+
+test("0.4.0: failoverEnabled false still gates RATE_LIMIT but not QUOTA on request-finish", async () => {
+	const harness = await createHarness({
+		provider: "deepseek-official",
+		model: "deepseek-v4-pro",
+		models: ["deepseek-v4-pro", "deepseek-v4-flash"],
+		failoverEnabled: false
+	});
+	try {
+		const rateLimited = makeStepRouteAgent("sub-finish-ratelimit");
+		await dispatchRequestFinish(harness.root, rateLimited, {
+			reason: { kind: "error", failure: { message: "429", code: "RATE_LIMIT" } }
+		});
+		assert.deepEqual(rateLimited.selections, [], "the opt-in flag still gates non-quota codes");
+
+		const quota = makeStepRouteAgent("sub-finish-quota");
+		await dispatchRequestFinish(harness.root, quota, {
+			reason: { kind: "error", failure: { message: "quota used up", code: "QUOTA" } }
+		});
+		assert.deepEqual(quota.selections, [{ provider: "deepseek-official", model: "deepseek-v4-flash" }], "quota switches with the flag off");
+	} finally {
+		await disposeHarness(harness);
+	}
+});
+
+test("0.4.0: llm-retry recovering downstream ({kind:\"retry\"}) suppresses the switch", async () => {
+	const harness = await createHarness(SECTION_WITH_MODELS);
+	try {
+		const agent = makeStepRouteAgent("sub-finish-retrying");
+		const action = await dispatchRequestFinish(harness.root, agent, {
+			reason: { kind: "error", failure: { message: "429", code: "RATE_LIMIT" } },
+			downstream: { kind: "retry" }
+		});
+		assert.deepEqual(action, { kind: "retry" }, "the downstream retry decision wins");
+		assert.deepEqual(agent.selections, [], "do not also walk the pool while the same route is being retried");
+	} finally {
+		await disposeHarness(harness);
+	}
+});
+
+test("0.4.0: the auth warning names the provider from config.provider", async () => {
+	const harness = await createHarness({
+		provider: "primary",
+		model: "a",
+		models: ["a", "b"],
+		failoverEnabled: true
+	});
+	try {
+		const agent = makeStepRouteAgent("sub-finish-auth", { provider: "primary", model: "a" });
+		// The real 0.4.0 payload has NO top-level `provider`; it lives in config.
+		await dispatchRequestFinish(harness.root, agent, {
+			provider: undefined,
+			config: { provider: "primary", model: "a" },
+			reason: { kind: "error", failure: { message: "unauthorised", code: "AUTH" } }
+		});
+		assert.deepEqual(agent.selections, [{ provider: "primary", model: "b" }]);
+		assert.ok(
+			harness.warnings.some((line) => line.includes("credentials") && line.includes("primary") && !line.includes("(unknown)")),
+			`expected the AUTH warning to name config.provider, got: ${JSON.stringify(harness.warnings)}`
+		);
+	} finally {
+		await disposeHarness(harness);
+	}
+});
+
+test("0.4.0: the main (root-origin) agent is never touched by request-finish", async () => {
+	const harness = await createHarness(SECTION_WITH_MODELS);
+	try {
+		const rootAgent = makeStepRouteAgent("main-finish", { origin: "root" });
+		await dispatchRequestFinish(harness.root, rootAgent, {
+			reason: { kind: "error", failure: { message: "quota", code: "QUOTA" } },
+			downstream: "kept"
+		});
+		assert.deepEqual(rootAgent.selections, []);
+	} finally {
+		await disposeHarness(harness);
+	}
+});
+
+test("0.4.0: a failed request-finish wakes the continuable subagent for a continuation turn", async () => {
+	const harness = await createHarness(SECTION_WITH_MODELS);
+	try {
+		const agent = makeContinuableAgent("sub-finish-continue");
+		await dispatchRequestFinish(harness.root, agent, {
+			reason: { kind: "error", failure: { message: "quota gone", code: "QUOTA" } },
+			downstream: "kept"
+		});
+		finishTurn(agent);
+		await tick();
+		assert.strictEqual(agent.selections.length, 1);
+		assert.strictEqual(agent.followups.length, 1, "a one-shot child must be woken to use the new route");
+	} finally {
+		await disposeHarness(harness);
+	}
+});
+
+test("0.4.0: a switch is recorded once per step/turn across BOTH event generations", async () => {
+	// Each host dispatches only one of the two events, so both are registered at
+	// once; the shared bookkeeping must still cap a step at one switch.
+	const harness = await createHarness({
+		...SECTION_WITH_MODELS,
+		models: ["deepseek-v4-pro", "deepseek-v4-flash", "deepseek-v4-lite"]
+	});
+	try {
+		const agent = makeStepRouteAgent("sub-finish-once");
+		await dispatchRequestFinish(harness.root, agent, { step: 1 });
+		await dispatchRequestFinish(harness.root, agent, { step: 1 });
+		assert.strictEqual(agent.selections.length, 1, "one switch per step");
+		await dispatchRequestFinish(harness.root, agent, { step: 2 });
+		assert.strictEqual(agent.selections.length, 2, "the next step may pick again");
+	} finally {
+		await disposeHarness(harness);
+	}
+});

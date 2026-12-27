@@ -760,7 +760,15 @@ function installFailover(ctx, state, onSwitched) {
 	// After a model failure on a subagent loop: advance the pool index and ask
 	// the loop to rebuild the request (`{ kind: "retry" }`). When every pool
 	// entry has been tried, let the real error surface untouched.
-	const disposeRequestError = ctx.on("agent/request-error", async (payload, next) => {
+	//
+	// ONE handler, two events. DSH <= 0.3.x dispatches `agent/request-error`
+	// only for a failed attempt; from 0.4.0-alpha.1 that event is REMOVED and
+	// the loop dispatches `agent/request-finish` after EVERY attempt, whatever
+	// its outcome. The payload changed too: `failure` moved to
+	// `reason.failure`, and `provider` to `config.provider`. Both entry points
+	// normalise to this shape and then run the exact same code, so the two
+	// host generations cannot drift apart.
+	async function handleFailure(payload, next) {
 		const view = failoverView(state);
 		if (view === void 0) return next();
 		const { agent, turn, step, failure, signal } = payload;
@@ -832,6 +840,27 @@ function installFailover(ctx, state, onSwitched) {
 			);
 		}
 		return { kind: "retry" };
+	}
+
+	// Legacy host (<= 0.3.x): this event fires ONLY for failed attempts, and its
+	// payload is already `{ turn, step, provider, failure, retryPolicy, signal }`.
+	const disposeRequestError = ctx.on("agent/request-error", (payload, next) => handleFailure(payload, next));
+
+	// 0.4.0+: the loop dispatches `agent/request-finish` after EVERY attempt,
+	// successful ones included. A listener that retried without checking the
+	// reason would resend a successful request forever, so the reason is checked
+	// FIRST and anything other than a failure is passed straight through.
+	// `reason.failure` / `config.provider` are mapped back to the one shape
+	// `handleFailure` reads.
+	const disposeRequestFinish = ctx.on("agent/request-finish", (payload, next) => {
+		const reason = payload?.reason;
+		if (reason?.kind !== "error" && reason?.kind !== "aborted") return next();
+		if (reason.failure === void 0) return next();
+		return handleFailure({
+			...payload,
+			provider: payload.config?.provider ?? payload.provider,
+			failure: reason.failure
+		}, next);
 	});
 
 	// On the rebuilt request for that subagent: swap the seed route for the
@@ -883,6 +912,7 @@ function installFailover(ctx, state, onSwitched) {
 
 	ctx.effect(() => () => {
 		disposeRequestError();
+		disposeRequestFinish();
 		disposeRequest();
 		disposeDisposed();
 		pending.clear();

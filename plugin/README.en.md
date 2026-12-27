@@ -169,7 +169,7 @@ Notes:
 
 ## Host version requirement
 
-All nine `@deepseek-ai/*` peers are declared as **`>=0.1.7-rc.1 <0.4.0-0`**: the 0.1.7 line and the **entire 0.2.x and 0.3.x lines** (prereleases and stable releases alike, including `0.3.0-rc.1`) are supported; 0.4.0 and later are not declared.
+All nine `@deepseek-ai/*` peers are declared as **`>=0.1.7-rc.1 <0.5.0-0`**: the 0.1.7 line and the **entire 0.2.x, 0.3.x and 0.4.x lines** (prereleases and stable releases alike, including `0.4.0-rc.1`) are supported; 0.5.0 and later are not declared.
 
 To see why the range has this shape, look at how DSH **validates** it. For every `@deepseek-ai/dsh` / `dsh-*` peer, `@deepseek-ai/dsh-app-boot` runs:
 
@@ -184,7 +184,9 @@ semver.satisfies(runtimeVersion, range, { includePrerelease: true })
 | `<0.2.0` | ✅ admitted | ❌ **rejected** | The worst split: prereleases install, and the stable release strips the bundle |
 | `<0.3.0-0` | ✅ | ✅ | Old ceiling: refused `0.3.0-rc.1` and stripped the bundle on a 0.3.0 host |
 | `<0.4.0` | ✅ | ✅ | But also admits `0.4.0-rc.1`, beyond the verified range |
-| **`<0.4.0-0`** | ✅ | ✅ | Current: all of 0.2.x and 0.3.x, and `0.4.0-rc.1` is refused |
+| `<0.4.0-0` | ✅ | ✅ | Old ceiling: refused `0.4.0-rc.1` and stripped the bundle on a 0.4 host |
+| `<0.5.0` | ✅ | ✅ | But also admits `0.5.0-rc.1`, beyond the verified range |
+| **`<0.5.0-0`** | ✅ | ✅ | Current: all of 0.2.x, 0.3.x and 0.4.x, and `0.5.0-rc.1` is refused |
 
 A wrong ceiling does not degrade gracefully: `loadProfileDirectory()` throws for an incompatible bundle, which lands in `skippedBundles` and prints `skipping profile bundle "dsh-subagent-default-model"` to stderr at startup — the plugin and its settings card both disappear.
 
@@ -263,7 +265,7 @@ With `failoverEnabled` on (the default), when a subagent's own loop hits a conne
 - **Inherited `reasoningEffort` is dropped on switch** — the new provider/model is requested at the default reasoning strength instead of forcing the primary's strength onto a provider that may not support it.
 - **Sticky within a run** — subsequent steps of the same subagent run stay on the switched model.
 
-It builds on the official `agent/request-error` + `agent/request` waterfalls and applies **only to subagents** — the main agent loop is never switched.
+It builds on the official `agent/request-finish` (0.4.0+; 0.3.x and earlier use `agent/request-error` — the plugin listens to both) + `agent/request` waterfalls and applies **only to subagents** — the main agent loop is never switched. From 0.4.0, `agent/request-finish` is dispatched after **every** attempt, successful ones included; the plugin only acts on a `reason.kind` of `error` / `aborted` that carries `reason.failure`, so a successful request is never resent.
 
 ## Route visibility
 

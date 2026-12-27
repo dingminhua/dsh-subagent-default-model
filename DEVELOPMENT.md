@@ -82,7 +82,9 @@ semver.satisfies(runtimeVersion, range, { includePrerelease: true })
 | `<0.2.0` | ✅ 放进 | ❌ **拒绝** | 最坏：预发布能装，正式版一发布整个 bundle 被摘 |
 | `<0.3.0-0` | ✅ | ✅ | 旧上界：挡住 `0.3.0-rc.1`，宿主升到 0.3.0 后整包被跳过 |
 | `<0.4.0` | ✅ | ✅ | 但放进 `0.4.0-rc.1`，超出已验证范围 |
-| **`<0.4.0-0`** | ✅ | ✅ | 当前采用：0.2.x / 0.3.x 全放行，`0.4.0-rc.1` 也挡住 |
+| `<0.4.0-0` | ✅ | ✅ | 旧上界：挡住 `0.4.0-rc.1`，宿主升到 0.4 后整包被跳过 |
+| `<0.5.0` | ✅ | ✅ | 但放进 `0.5.0-rc.1`，超出已验证范围 |
+| **`<0.5.0-0`** | ✅ | ✅ | 当前采用：0.2.x / 0.3.x / 0.4.x 全放行，`0.5.0-rc.1` 也挡住 |
 
 规则：
 
@@ -262,6 +264,17 @@ interface SubagentActivationSpec extends Omit<SubagentStartRequest, 'label' | 's
 「the RUNNING host version」用例只断言**本机装的那一个**版本。因此 rc.3 → rc.5 这种**跳过 rc.4 的升级**，如果只补 `0.2.1-rc.5`，同一份已评审的清单换到一台还停在 `0.2.1-rc.4` 的机器上就会失败——而 rc.4 与 rc.5 的契约早就被同一轮核查覆盖了。
 
 判据：**清单描述的是「本插件已评审过的宿主版本集合」，不是「我这台机器上的那一个」。** 升级路径上跨过的每个版本都要显式列出。
+
+### 事件说删就删：`agent/request-error` → `agent/request-finish`（0.4.0 的教训）
+
+DSH 0.4.0-rc.1 上插件整包被 `incompatible-version` 拒绝（9 条 peer 上界还是 `<0.4.0-0`），放宽后**三项能力里只有两项恢复**：故障转移的监听器挂在 `agent/request-error` 上，而这个事件从 **0.4.0-alpha.1 起被整个删除**——0.4.0 的 `dsh-agent-loop` 里它出现 0 次，改为每次请求结束（**成功也派发**）派发 `agent/request-finish`。
+
+迁移要点（升级指南 `docs/upgrade-guide/v0.3.0-rc.4/agent-request-finish-event/`）：
+
+- 负载换了形状：失败原因从 `payload.failure` 移到 **`payload.reason.failure`**，provider 从 `payload.provider` 移到 **`payload.config.provider`**；`reason.kind` 为 `"error"` 或 `"aborted"` 才是失败，`"stop"` 是成功。
+- **成功请求也派发**，所以监听器必须先判 `reason.kind` 再决定是否重试；不判就会把成功请求无限重发。
+- 旧宿主（≤ 0.3.x）仍只派发 `agent/request-error`，两种事件在宿主里不会同时出现。插件**同时注册两个监听器**、归一成同一形状交给同一个 `handleFailure()`，并用同一份 `pending` 记账，因此一份代码同时服务 0.3.x 与 0.4.x。
+- 本地 `node --test` 跑的是 `plugin/node_modules` 里的旧 devDependencies（0.1.7-rc.2），**模拟的是旧事件**，所以 0.4.0 上的断裂在单测里完全看不见。教训：**「测试全绿」不等于「在新宿主上可用」**，升级后要在真实宿主上核对监听器有没有被调用的机会；`failover.test.mjs` 现已同时覆盖两种事件形状（`dispatchRequestError` 与 `dispatchRequestFinish`）。
 
 ### 逐包比对的正确姿势（0.2.1-rc.3 → rc.5、0.2.2-rc.2 → rc.3 实操）
 

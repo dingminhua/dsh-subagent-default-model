@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.5.0 (2026-12-27)
+
+### 适配宿主 0.4.0-rc.1：`agent/request-error` 已移除，故障转移迁到 `agent/request-finish`
+
+宿主升级到 **`0.4.0-rc.1`**（2026-12-27 安装）后，2.4.1 的 9 条 peer 上界 `<0.4.0-0` 不接受它，`list_bundles` 报 `incompatible-version`，整个 bundle 被拒绝加载——不是某个功能降级，而是**三项能力全部没有运行**。本版完成适配，`link:` 安装的插件只需在宿主里重新加载即可生效（`plugin_manager set_bundle` 实测 `application: "applied"`，`warnings: []`）。
+
+1. **版本声明**：9 个 `@deepseek-ai/*` peer 统一由 `>=0.1.7-rc.1 <0.4.0-0` 放宽为 **`>=0.1.7-rc.1 <0.5.0-0`**（放行 0.4.x 线含 `0.4.0-rc.1`，仍用 `-0` 挡住 `0.5.0-rc.1`）。`package-lock.json` 同步。`ADMITTED_HOST_VERSIONS` 补入跨版本升级经过的 `0.4.0-alpha.1`、`alpha.2`、`alpha.3`、`0.4.0-rc.1` 四个已核对版本。放宽后 `list_bundles` 中本插件条目不再带 `error`，`rows` 恢复为实际条目；在当前宿主里重新加载后 `listConfigs` 可查到 `include:dsh-subagent-default-model`，且插件注入当前路由的提示词行出现在会话上下文中（第三项能力**实测生效**）。
+2. **真实接口破坏：失败事件更名（0.4.0-alpha.1 起）**。逐版从 npm 拉取 `dsh-agent-loop` 验证：`0.3.0-rc.2`～`rc.5` 仍派发 `agent/request-error`，**从 `0.4.0-alpha.1` 起该事件被整个删除**，`0.4.0-rc.1` 的 `dsh-agent-loop` 里它出现 0 次（全宿主包 0 命中）；循环改为在**每次**尝试结束后派发 `agent/request-finish`，成功也派发。负载形状也变了：失败原因在 `reason.failure`（原 `payload.failure`），provider 在 `config.provider`（原 `payload.provider`），只有 `reason.kind` 为 `"error"` / `"aborted"` 才是失败（`"stop"` 是成功）。迁移指南：`docs/upgrade-guide/v0.3.0-rc.4/agent-request-finish-event/`。
+3. **实现（一个处理器、两个入口）**：集中在 `plugin/lib/index.js` 的 `installFailover()` 里，把原先内联的 `agent/request-error` 监听体提取为 `handleFailure(payload, next)`；随后注册两个监听器——旧宿主（≤ 0.3.x）的 `agent/request-error` 原样交给 `handleFailure`；0.4.0+ 的 `agent/request-finish` 先检查 `reason.kind` 是 `"error"` 或 `"aborted"` 且 `reason.failure !== undefined`（否则 `next()` 原样放行，**成功请求绝不被重发、绝不消耗池位**），再把它归一成 `{ ...payload, provider: config.provider ?? payload.provider, failure: reason.failure }` 交给同一个 `handleFailure`。两种事件共享同一份 `pending` 记账，因此步骤/轮次去重、池耗尽守卫、额度类恒切换、非额度类受 `failoverEnabled` 门控、主代理 origin 门禁、AUTH 告警（现在读 `config.provider`）全部保持 2.4.1 的语义。卸载时两个监听器一起 dispose。
+4. **其余宿主面逐一核对（未变，仅版本声明需要改）**：`ctx.subagents.startActivation(spec)` 仍为扁平 spec、`getProvider` 仍在；`agent.model.select()`、`agent.followup()`、`agent/status`、`agent/disposed`、`agent/request` 瀑布（仍强制 step 内路由固定）、`agent/pre-step`、`request/context`、`request/header`、`session.requestContext()`、`session.deriveMessages()`、`settings.section` slot、`configForms`、`uiConversation.events.register` 均在 0.4.0-rc.1 中存在；`DEFAULT_RETRYABLE_CODES` 为 EMPTY_RESPONSE / INVALID_TOOL_ARGUMENTS / RATE_LIMIT / SERVER / TIMEOUT / TRANSPORT（QUOTA 仍不在默认重试里，插件仍看得到）；`dsh-llm` 的 finish 只有 `stop` / `error` / `aborted` 三种 kind。0.4.0 把关联服务键改为冒号形式，但 Cordis 仍有 `.`→`:` 的过渡归一化，本插件的 `ctx.get("remote.models")` / `remote.session` 继续可用；**尚未迁移**到冒号写法，留待宿主移除兼容层前处理（届时会另发一版）。另 `ctx.on()` 第三参数布尔值简写已废除，本插件监听器只用两参数，不受影响。
+5. **新增回归（12 条，`failover.test.mjs`）**：新增 `dispatchRequestFinish()` 夹具按 0.4.0 真实形状派发（无顶层 `provider`、`config.provider`、`reason`），覆盖——`reason.kind:"error"` 的失败切到下一条路由；**成功（`stop`）不切换、不改写下游值、不消耗池位**（随后仍可完整切换）；非 error/aborted 的未知 kind 原样透传；`error` 但无 `failure` 透传；`aborted`（signal 未中止，如适配器归类为 ABORTED 的传输错误）仍切换；用户取消（signal 已中止）不切换；`failoverEnabled:false` 时 `RATE_LIMIT` 不切换而 `QUOTA` 仍切换；下游 `llm-retry` 返回 `{kind:"retry"}` 时让位不切；AUTH 告警文案取 `config.provider` 而非 `(unknown)`；主代理（origin root）不受影响；可续跑子代理在 `request-finish` 失败后自动续跑并被唤醒；同一 step 跨 `request-finish` 的重复失败只切换一次、下一 step 可再切。既有「只装一个引擎」用例补断言 `agent/request-finish` 监听器恰好 1 个。**原有 228 条旧事件用例全部保持通过**，证明双监听对旧宿主无语义回退。
+6. **文档**：四份 README（根目录与 `plugin/` 的中英）的 peer 区间与支持表更新为 `<0.5.0-0`（0.4.x 全放行）；`plugin/README*.md` 写明故障转移基于 `agent/request-finish`（0.3.x 及更早为 `agent/request-error`，两种都监听）且成功结束不会被重发；`DEVELOPMENT.md` 增加 0.4.0 事件迁移的教训（成功也派发、字段改名、本地单测用旧 devDeps 看不见断裂、升级要在真实宿主核对）。
+
+### Tests
+
+`228 → 240`，`fail 0`、`skipped 0`。`peer-range.test.mjs` 12 pass、`failover.test.mjs` 61 pass、`failover-codes.test.mjs` 9 pass。本轮未改客户端代码，`DSM_CLIENT_BUILD` 不变。
+
 ## 2.4.1 (2026-12-25)
 
 ### 额度耗尽自动切换不再需要开关（issue #4「额度耗尽 就不会自动切换模型了吗？」）

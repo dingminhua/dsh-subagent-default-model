@@ -169,7 +169,7 @@ npm install dsh-subagent-default-model
 
 ## 宿主版本要求
 
-全部 9 个 `@deepseek-ai/*` peer 声明为 **`>=0.1.7-rc.1 <0.4.0-0`**：支持 0.1.7 线及其后的**整个 0.2.x 与 0.3.x 线**（prerelease 与正式版都放行，含 `0.3.0-rc.1`），0.4.0 起不再声明支持。
+全部 9 个 `@deepseek-ai/*` peer 声明为 **`>=0.1.7-rc.1 <0.5.0-0`**：支持 0.1.7 线及其后的**整个 0.2.x、0.3.x 与 0.4.x 线**（prerelease 与正式版都放行，含 `0.4.0-rc.1`），0.5.0 起不再声明支持。
 
 要理解这个区间为什么长这样，得先知道 DSH **怎么校验**它。`@deepseek-ai/dsh-app-boot` 对每个 `@deepseek-ai/dsh` / `dsh-*` peer 执行：
 
@@ -184,7 +184,9 @@ semver.satisfies(runtimeVersion, range, { includePrerelease: true })
 | `<0.2.0` | ✅ 放进 | ❌ **拒绝** | 最坏组合：预发布能装，正式版一发布就把 bundle 摘掉 |
 | `<0.3.0-0` | ✅ | ✅ | 旧上界：挡住 `0.3.0-rc.1`，宿主升到 0.3.0 后整包被跳过 |
 | `<0.4.0` | ✅ | ✅ | 会放进 `0.4.0-rc.1`，把支持面扩到未经验证的一行 |
-| **`<0.4.0-0`** | ✅ | ✅ | 当前采用：0.2.x / 0.3.x 全放行，`0.4.0-rc.1` 也挡住 |
+| `<0.4.0-0` | ✅ | ✅ | 旧上界：挡住 `0.4.0-rc.1`，宿主升到 0.4 后整包被跳过 |
+| `<0.5.0` | ✅ | ✅ | 会放进 `0.5.0-rc.1`，把支持面扩到未经验证的一行 |
+| **`<0.5.0-0`** | ✅ | ✅ | 当前采用：0.2.x / 0.3.x / 0.4.x 全放行，`0.5.0-rc.1` 也挡住 |
 
 上界写错时宿主**不会降级运行**：`loadProfileDirectory()` 对不兼容 bundle 直接抛错，该 bundle 落入 `skippedBundles`，启动时 stderr 输出 `skipping profile bundle "dsh-subagent-default-model"`——插件本体与设置卡片**一起消失**。
 
@@ -263,7 +265,7 @@ CI 在 `ubuntu-latest`、`windows-latest`、`macos-latest` 三个平台上同时
 - **切换时丢弃继承的 `reasoningEffort`** —— 换到新 provider/model 后按默认推理强度请求，避免把主模型的强度强加给不支持它的 provider。
 - **Run 内粘性** —— 同一子代理 run 的后续 step 保持在切换后的模型上。
 
-该机制基于官方 `agent/request-error` + `agent/request` 瀑布，且**仅对 subagent 生效**——主代理循环不会被切换。
+该机制基于官方 `agent/request-finish`（0.4.0+；0.3.x 及更早为 `agent/request-error`，插件两种事件都监听）+ `agent/request` 瀑布，且**仅对 subagent 生效**——主代理循环不会被切换。0.4.0 起 `agent/request-finish` 对**每次**请求结束都会派发（成功也派发），插件只处理 `reason.kind` 为 `error` / `aborted` 且带 `reason.failure` 的失败结果，不会重发成功请求。
 
 ## 当前路由的可见性
 
