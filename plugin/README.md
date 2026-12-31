@@ -42,7 +42,7 @@
   - **不唤醒 `fork` 子代理**：它带着父会话的继承前缀，换供应商要全额重算；判据是 `header.isSeeded`。
   - **不唤醒主代理**，也**不会重复排队**——判据是收件箱里是否已有待执行的下一轮，而不是 `agent.status`。
   - **排队时机很讲究**：必须等失败的 turn 完全退役、且**不在任何 session 写入期间**——即 `agent/status` 变为 `idle` 的那一刻。同步排队会被宿主的收敛判断连同收件箱一起清掉；延迟若干毫秒则 agent 早已被销毁；而在 `turn/end` 监听器里排队会被存储的重入守卫拒绝（嵌套 append 会抛错）。
-  - 由 `continueAfterFailover`（默认开）与 `maxAutoContinues`（默认 2）控制。
+  - 由 `continueAfterFailover`（默认开）与 `maxAutoContinues`（默认跟随模型池：N 条路由最多连续续跑 N-1 次，整池试完才放行真实错误；`0` 关闭，显式正数按配置生效）控制。
 - **需要 ≥ 2 条路由**，且**仅对子代理生效** —— 主代理循环不受影响。
 
 ### 功能三：当前路由可见 —— 界面看得见，子代理也知道
@@ -248,7 +248,7 @@ CI 在 `ubuntu-latest`、`windows-latest`、`macos-latest` 三个平台上同时
 | `strategy` | string | `round-robin` | 功能一的分配策略：`round-robin`（顺序轮换）或 `random`（随机）。 |
 | `failoverEnabled` | boolean | `true` | 功能二：子代理遇到**非额度类**连接/认证失败时，在 `models` 列表内**跨供应商**切换模型（仅 subagent）。**额度耗尽（`QUOTA` / `ACCOUNT_QUOTA`）不受它约束，始终自动切换**。 |
 | `continueAfterFailover` | boolean | `true` | 功能二：切换后唤醒子代理再跑一轮，让选中的健康路由真正被用上。 |
-| `maxAutoContinues` | number | `2` | 功能二：单个子代理运行最多连续自动续跑几次；`0` 等于关闭。 |
+| `maxAutoContinues` | number | `-1` | 功能二：单个子代理运行最多连续自动续跑几次；`0` 等于关闭，`-1`（默认）跟随模型池大小（N 条不同路由最多续跑 N-1 次，整池试完才放行真实错误）；显式正数按配置生效，不再被静默封顶。 |
 | `injectRouteContext` | boolean | `true` | 功能三通路二：向子代理**自己的上下文**注入一行「当前 provider/model」的真实提示词（仅 subagent）。 |
 | `reasoningEffort` | string | — | 可选推理强度（如 `high`、`max`）。 |
 

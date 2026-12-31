@@ -42,7 +42,7 @@ With `failoverEnabled` (on by default), when a subagent hits a **connection-clas
   - **Never wakes `fork` children**: they carry the parent's inherited prefix, which a provider change would re-bill in full; the test is `header.isSeeded`.
   - **Never wakes the main agent**, and **never stacks a duplicate wake** — the test is whether the inbox already holds a runnable next turn, not `agent.status`.
   - **The timing matters**: the wake must be queued once the failed turn has fully retired and **outside any session write** — the moment `agent/status` becomes `idle`. Queuing synchronously lets the host's settlement check clear the inbox along with the message; a timer of any length is far too late, because the agent is already disposed; and queuing inside a `turn/end` listener is rejected by the store's reentrancy guard (a nested append throws).
-  - Controlled by `continueAfterFailover` (on by default) and `maxAutoContinues` (default 2).
+  - Controlled by `continueAfterFailover` (on by default) and `maxAutoContinues` (default follows the models pool: N routes allow up to N-1 consecutive continuations, and the real error surfaces only after the whole pool has been tried; `0` disables it, an explicit positive number is honoured as given).
 - **Requires 2+ routes**, and **applies to subagents only** — the main agent loop is never touched.
 
 ### Capability 3 — Route visibility: you can see it, and so can the subagent
@@ -234,7 +234,7 @@ To pin a **single** model, use `model` instead of `models` (never both in the sa
 | `strategy` | string | `round-robin` | Capability 1's distribution strategy: `round-robin` (sequential) or `random`. |
 | `failoverEnabled` | boolean | `true` | Capability 2: switch models **across providers** inside the `models` list when a subagent hits a **non-quota** connection/auth failure (subagents only). **Quota exhaustion (`QUOTA` / `ACCOUNT_QUOTA`) ignores this flag and always switches**. |
 | `continueAfterFailover` | boolean | `true` | Capability 2: wake the subagent for one more turn after a switch, so the selected healthy route is actually used. |
-| `maxAutoContinues` | number | `2` | Capability 2: maximum consecutive automatic continuations per subagent run; `0` disables it. |
+| `maxAutoContinues` | number | `-1` | Capability 2: maximum consecutive automatic continuations per subagent run; `0` disables it, `-1` (default) follows the size of the models pool (N distinct routes allow up to N-1 continuations, and the real error surfaces only after the whole pool has been tried); an explicit positive number is honoured as given, with no silent clamp. |
 | `injectRouteContext` | boolean | `true` | Capability 3 channel 2: inject a real one-line prompt stating the live provider/model into each subagent’s **own context** (subagents only). |
 | `reasoningEffort` | string | — | Optional reasoning strength for a model entry (e.g. `high`, `max`). |
 

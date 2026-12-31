@@ -1,5 +1,30 @@
 # Changelog
 
+## 2.5.1 (2026-12-31)
+
+### 大模型池不再被默认续跑上限截断（issue #5）
+
+用户配置了 **12 个模型**（部分是 workbuddy、trae 的免费积分模型，容易 429），但同一个子代理在连续失败 3 轮后就以错误结束，后面 9 个模型从未被请求。根因在本插件，不在宿主：
+
+- **默认上限 2**：`maxAutoContinues` 默认 2，首轮加 2 次自动续跑共 3 条路由，之后 `onSwitched` 打到上限便不再唤醒子代理，而 `switchForNextStep` 其实已经选中了第 4 条，只是没有下一轮去用它。截图中的 `已重试模型请求（5/5）` 是宿主 `dsh-llm-retry` 对**同一条路由**的重试，与插件无关。
+- **隐藏的第二道硬上限**：`ceiling()` 里的 `Math.min(10, ...)` 即使显式配置 12 也静默截到 10，导致 12 条池里第 12 条永远轮不到被请求。原来的「真实边界是池子大小（N 条最多切 N-1 次）」文档与实际行为不符。
+
+### Changed
+
+- **`maxAutoContinues` 默认值由 `2` 改为 `-1`，表示跟随模型池大小**：N 条不同路由最多续跑 N-1 次，每条被切换到的路由都会真正被请求，整池全部失败后才放行真实错误。模型池仍是真实边界，没有新增无限重试。
+- **去掉 `Math.min(10, ...)` 硬截断**：显式正整数按配置生效（`0` 仍关闭自动续跑），不再被静默封顶。选择 `-1` 作哨兵值（而非让字段解析为 `undefined`）是因为宿主 `projectForm()` 会丢弃解析为 undefined 的字段，会让该配置项从设置表单消失。
+- **设置卡片提示同步**：`failoverHint` 中英文改为「需配置 ≥2 个模型；失败时自动切到下一条并继续运行，默认整池试完才停止」，`DSM_CLIENT_BUILD` 递增为 `2026-12-31.1`。设置表单仍不暴露 `maxAutoContinues`（需限制时写在 profile 的 `config` 里）。
+- **依赖/宿主登记**：`ADMITTED_HOST_VERSIONS` 补入本机新装宿主 `0.4.0-rc.2`（与 `0.4.0-rc.1` 的 `agent/request-finish` 契约一致，已核对）。
+
+### Added / Tests
+
+- **新增 6 条 issue #5 回归**（`failover.test.mjs`，用 0.4.0+ 的真实 `agent/request-finish` 负载逐轮驱动）：12 条池默认完整尝试并唤醒 11 次；显式 `maxAutoContinues: 2` 仍只唤醒 2 次；显式 `0` 完全不唤醒；16 条池显式 `15` 不再被截到 10；默认预算按去重后的有效路由数计算；schema 默认标记为 `-1`。
+- `peer-range.test.mjs` 的显式宿主版本列表同步。全量 `node --test`：`240 → 246`，`fail 0`、`skipped 0`。
+
+### Docs
+
+- 四份 README（根目录与 `plugin/` 的中英）同步 `maxAutoContinues` 默认语义（`-1` 跟随池、`0` 关闭、显式值生效），并在根目录 README 配置表补上 `continueAfterFailover` / `maxAutoContinues` 两行。
+
 ## 2.5.0 (2026-12-27)
 
 ### 适配宿主 0.4.0-rc.1：`agent/request-error` 已移除，故障转移迁到 `agent/request-finish`

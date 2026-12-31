@@ -178,11 +178,21 @@ const SUBAGENT_DEFAULT_MODEL_SETTINGS_SCHEMA = z.object({
 	// current turn ends).
 	continueAfterFailover: volatileField(z.boolean().default(true).description("Wake a subagent for one more turn after a failover switch, so the healthy route is actually used instead of ending the task")),
 	// How many consecutive automatic continuations one subagent run may have.
-	// A pool of N entries can only switch N-1 times, so a cap above that would
-	// never be reached; the failover pool-exhaustion rule is the real bound.
-	// Kept separate because it is what stops a pathological loop when the pool
-	// keeps being edited while the run is alive.
-	maxAutoContinues: volatileField(z.number().default(2).description("Maximum consecutive automatic continuations per subagent run (0 disables)"))
+	//
+	// `-1` (the default) means FOLLOW THE LIVE POOL: N distinct routes permit
+	// N-1 switches, which is what the failover bookkeeping already enforces, so
+	// the pool-exhaustion guard is the true bound and no route is abandoned
+	// untried. The old default of 2 cut a large pool short — the user's 12-route
+	// pool was abandoned after three routes (issue #5), so nine untried models
+	// were never requested.
+	//
+	// `0` still disables auto-continuation entirely. Any explicit positive
+	// number is honoured exactly — including values above the old silent
+	// `Math.min(10, ...)` clamp, which contradicted the documented "the pool is
+	// the bound" and truncated pools of 12+ routes. A default of -1 (rather
+	// than no `.default()`) keeps the field present in the host settings form;
+	// `projectForm()` drops any field whose resolved value is `undefined`.
+	maxAutoContinues: volatileField(z.number().default(-1).description("Maximum consecutive automatic continuations per subagent run (0 disables; -1 = follow the models pool, i.e. N routes may switch N-1 times)"))
 }).default({});
 
 /** The plugin's Cordis Config — on DSH 0.1.7+ this IS the settings section. */
@@ -1004,7 +1014,10 @@ function hasQueuedTurn(agent) {
  * real selection for this agent (so the pool had an untried entry and the host
  * accepted the selection), and the switch bookkeeping caps that at
  * `entries.length - 1` per run. `maxAutoContinues` is a second, independent
- * ceiling for the case where settings are edited mid-run.
+ * ceiling for the case where settings are edited mid-run. When it is unset the
+ * ceiling follows the live pool size, so a large pool is always tried in full
+ * (issue #5: a 12-route pool stopped after three routes under the old default
+ * of 2).
  */
 function installAutoContinue(ctx, state) {
 	/** Continuations already spent by each agent run. */
@@ -1014,10 +1027,24 @@ function installAutoContinue(ctx, state) {
 
 	const section = () => state.getSection?.() ?? {};
 	const enabled = () => section().continueAfterFailover !== false;
+	/**
+	 * Resolve the per-run continuation budget.
+	 *
+	 * Default/absent/negative follows the pool: N distinct entries permit
+	 * exactly N-1 continuations, which is also what the failover bookkeeping
+	 * allows, so the pool-exhaustion guard is the true bound and no route is
+	 * abandoned untried. An explicit non-negative value is honoured as given —
+	 * 0 disables auto-continuation, a positive number is a deliberate per-run
+	 * cap. The old hard `Math.min(10, ...)` clamp silently truncated pools
+	 * above 11 routes and contradicted the documented "the pool is the bound".
+	 */
 	const ceiling = () => {
 		const raw = section().maxAutoContinues;
-		if (typeof raw !== "number" || !Number.isFinite(raw)) return 2;
-		return Math.max(0, Math.min(10, Math.trunc(raw)));
+		if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0) {
+			const view = failoverView(state);
+			return view === void 0 ? 0 : Math.max(0, view.entries.length - 1);
+		}
+		return Math.max(0, Math.trunc(raw));
 	};
 
 	/**

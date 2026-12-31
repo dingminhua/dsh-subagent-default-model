@@ -191,6 +191,7 @@ When a subagent loop hits a connection-class failure, the plugin automatically s
   - **≥0.2.2**: the route is fixed during step preparation and rewriting it throws `agent "X": agent/request proposed … after step preparation fixed …`. The plugin first lets the host's `llm-retry` handle transient failures (it backs off; switching would otherwise leave a pointless route change behind even after the retry succeeds), then, once nothing retries, records the next healthy route with `agent.model.select()` and surfaces the original error. **Cost**: a permanent failure (quota exhausted, dead key) ends the current turn instead of continuing transparently; a continuable subagent resumes on the healthy route next time it is woken.
 - **Inherited `reasoningEffort` is dropped on switch**: after moving to a new provider/model, request at the default reasoning effort to avoid forcing the main model's effort onto a provider that does not support it.
 - **Run-sticky**: subsequent steps of the same subagent run stay on the switched model.
+- **Automatic continuation after a switch, covering the whole pool by default**: once the next route is chosen, the plugin wakes the subagent for one more turn so the new route is actually used. The default continuation budget follows the models pool (N distinct routes allow up to N-1 switches, and the real error surfaces only after the whole pool has been tried); an explicit `maxAutoContinues` is honoured as given (`0` disables it, a positive number is the cap), with no silent clamp. The settings card does not expose this key; write it in the profile's `config` to cap it. A small value such as `2` will stop a large pool early.
 - **Visible in trajectory**: the provider/model used for each request shows in the subagent's **trajectory view** — after a switch (including failover), a new row `Current provider/model: provider/model` appears, so you can confirm which model the retry/switch actually used.
 - This behavior is controlled by the `failoverEnabled` switch (default `true`, gating non-quota failures only; quota exhaustion always switches regardless of it):
 
@@ -214,6 +215,8 @@ When a subagent loop hits a connection-class failure, the plugin automatically s
 | `failoverEnabled` | boolean | `true` | Switch model by queue/strategy inside `models` on non-quota connection/auth failures (subagents only). **Quota exhaustion (`QUOTA` / `ACCOUNT_QUOTA`) always switches regardless of this flag**. |
 | `injectRouteContext` | boolean | `true` | Inject one prompt line naming the live provider/model into the subagent's own context (subagents only; injected once the route is known). |
 | `reasoningEffort` | string | — | Optional per-route reasoning effort. The panel warns (without blocking the save) when the target model does not declare it. |
+| `continueAfterFailover` | boolean | `true` | Wake the subagent for one more turn after a switch, so the selected healthy route is actually used. |
+| `maxAutoContinues` | number | `-1` | Maximum consecutive automatic continuations per subagent run. `-1` follows the models pool (N distinct routes allow up to N-1 continuations); `0` disables it; an explicit positive number is honoured as given. |
 
 ## Marketplace
 

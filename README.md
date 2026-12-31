@@ -190,6 +190,7 @@ CI 在 `ubuntu-latest` / `windows-latest` / `macos-latest` 三个平台同时跑
   - **≥0.2.2**：路由在 step 准备阶段固定，改写会抛 `agent "X": agent/request proposed … after step preparation fixed …`。此时先让宿主的 `llm-retry` 处理瞬时失败（它带回退，切走反而会在重试成功后仍留下一次无辜的换路）；确认无人重试后，用 `agent.model.select()` 为下一个 step/turn 选好健康路由，并放行原始错误。**代价**：永久性失败（配额耗尽、密钥失效）会结束当前 turn，不再透明续跑；可续跑的 subagent 下次被唤醒时已在健康路由上。
 - **切换时丢弃继承的 `reasoningEffort`**：换到新 provider/model 后按默认推理强度请求，避免把主模型强度强加给不支持它的 provider。
 - **Run 内粘性**：同一子代理 run 的后续 step 保持在切换后的模型上。
+- **切换后自动续跑，且默认覆盖整池**：选好下一条路由后，插件会唤醒子代理再跑一轮，让新路由真正被使用。默认续跑上限跟随模型池大小（N 条不同路由最多 N-1 次切换，整池全部试完才放行真实错误）；显式配置 `maxAutoContinues` 时按配置生效（`0` 关闭，正数即上限），不再被静默封顶。设置页不暴露该键，需要限制时写在 profile 的 `config` 里；设为 `2` 等小值会让大池提前停止。
 - **轨迹视图可见**：每次请求用的 provider/model 会显示在子代理的**轨迹视图**里——换模型（含 failover 切换）后自动多出一行「当前供应商/模型：`provider/model`」，方便确认重试/切换时用的到底是哪个模型。
 - 该行为由 `failoverEnabled` 开关控制（默认 `true`，只作用于非额度类失败；额度耗尽不受它影响，始终自动切换）：
 
@@ -214,6 +215,8 @@ CI 在 `ubuntu-latest` / `windows-latest` / `macos-latest` 三个平台同时跑
 | `injectRouteContext` | boolean | `true` | 把当前真实的 provider/model 以一行提示词注入子代理上下文（仅 subagent；路由已知后才注入）。 |
 | `reasoningEffort` | string | — | 可选的逐路由推理强度。设置面板会校验它是否被目标模型声明，不匹配时给出警告（不阻止保存）。 |
 | `applyToForkChildren` | boolean | `false` | `subagent_fork` 子代理是否也使用这里的模型。默认关闭：fork 继承父会话对话，宿主让它留在父路由以复用 KV 缓存；开启后那段前缀会在新模型上重算一次。 |
+| `continueAfterFailover` | boolean | `true` | 切换后唤醒子代理再跑一轮，让新路由真正被用上。 |
+| `maxAutoContinues` | number | `-1` | 单个子代理 run 最多连续自动续跑几次。`-1` 跟随模型池（N 条不同路由最多续跑 N-1 次）；`0` 关闭；显式正数按配置生效。 |
 
 ## 市场收录与展示
 

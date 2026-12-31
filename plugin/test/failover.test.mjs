@@ -1526,3 +1526,158 @@ test("0.4.0: a switch is recorded once per step/turn across BOTH event generatio
 		await disposeHarness(harness);
 	}
 });
+
+// ── issue #5: a large model pool must actually be tried in full ──────────────
+//
+// MEASURED BUG. With a 12-route pool the plugin switched only three times and
+// stopped: the initial route failed, two continuations ran, and the task ended
+// while nine untried models sat in the list. The cause was this plugin's own
+// `maxAutoContinues` default (2), not the host. The old `Math.min(10, ...)`
+// clamp truncated any pool above 11 routes even when the budget was raised.
+//
+// These cases pin the fix against the REAL 0.4.0 payload (`agent/request-finish`
+// with `reason.failure`), the live route of each turn following the last
+// selection — the same shape a continuing subagent has on the host.
+
+/** A continuable agent whose served route follows the latest selection. */
+function makeFollowingAgent(id, provider, firstModel) {
+	const agent = makeContinuableAgent(id, { provider, model: firstModel });
+	const live = () => ({ provider, model: agent.selections.at(-1)?.model ?? firstModel });
+	agent.session.requestContext = live;
+	agent.model.current = live;
+	return agent;
+}
+
+/**
+ * Drive failures turn after turn until no continuation is queued.
+ * Mirrors the host: the turn with the live route fails, the child goes idle and
+ * only runs again when this plugin queued a wake.
+ */
+async function failTurnsUntilStopped(harness, agent, provider, maxTurns = 30) {
+	let turn = 0;
+	for (turn = 1; turn <= maxTurns; turn += 1) {
+		const model = agent.selections.at(-1)?.model ?? agent.session.requestContext().model;
+		await dispatchRequestFinish(harness.root, agent, {
+			turn,
+			provider,
+			config: { provider, model },
+			reason: { kind: "error", failure: { message: "429 soft_rate", code: "RATE_LIMIT" } }
+		});
+		finishTurn(agent, turn);
+		await tick();
+		agent.inbox = { nextTurn: [], nextStep: [] };
+		if (agent.followups.length < turn) break;
+	}
+	return turn;
+}
+
+const ISSUE5_MODELS = Array.from({ length: 12 }, (_, index) => `m${index + 1}`);
+
+test("issue #5: an unconfigured 12-route pool is tried in full (default follows the pool)", async () => {
+	const harness = await createHarness({
+		provider: "p",
+		models: ISSUE5_MODELS,
+		strategy: "round-robin",
+		failoverEnabled: true
+	});
+	try {
+		const agent = makeFollowingAgent("sub-issue5-default", "p", "m1");
+		await failTurnsUntilStopped(harness, agent, "p");
+		assert.deepEqual(
+			agent.selections.map((selection) => selection.model),
+			["m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10", "m11", "m12"],
+			"every remaining route is switched to, in order"
+		);
+		assert.strictEqual(agent.followups.length, 11, "each switch is woken until the 12th route has been requested");
+		assert.equal(
+			harness.warnings.some((line) => line.includes("already used") && line.includes("automatic continuation")),
+			false,
+			"the pool is the bound: the continuation budget must not cut it short"
+		);
+	} finally {
+		await disposeHarness(harness);
+	}
+});
+
+test("issue #5: an explicit maxAutoContinues still caps wakes exactly as configured", async () => {
+	const harness = await createHarness({
+		provider: "p",
+		models: ISSUE5_MODELS,
+		strategy: "round-robin",
+		failoverEnabled: true,
+		maxAutoContinues: 2
+	});
+	try {
+		const agent = makeFollowingAgent("sub-issue5-explicit2", "p", "m1");
+		await failTurnsUntilStopped(harness, agent, "p");
+		assert.strictEqual(agent.followups.length, 2, "a deliberate cap of 2 is respected");
+		assert.equal(agent.selections.at(-1)?.model, "m4");
+	} finally {
+		await disposeHarness(harness);
+	}
+});
+
+test("issue #5: maxAutoContinues 0 still disables the wake entirely", async () => {
+	const harness = await createHarness({
+		provider: "p",
+		models: ISSUE5_MODELS,
+		strategy: "round-robin",
+		failoverEnabled: true,
+		maxAutoContinues: 0
+	});
+	try {
+		const agent = makeFollowingAgent("sub-issue5-zero", "p", "m1");
+		await failTurnsUntilStopped(harness, agent, "p");
+		assert.strictEqual(agent.followups.length, 0, "0 keeps its documented meaning: no automatic continuation");
+	} finally {
+		await disposeHarness(harness);
+	}
+});
+
+test("issue #5: an explicit budget above 10 is honoured, not clamped to 10", async () => {
+	// 16 routes need 15 wakes to be tried in full. The old `Math.min(10, ...)`
+	// clamp stopped at 10 no matter what was configured.
+	const models = Array.from({ length: 16 }, (_, index) => `r${index + 1}`);
+	const harness = await createHarness({
+		provider: "p",
+		models,
+		strategy: "round-robin",
+		failoverEnabled: true,
+		maxAutoContinues: 15
+	});
+	try {
+		const agent = makeFollowingAgent("sub-issue5-16", "p", "r1");
+		await failTurnsUntilStopped(harness, agent, "p");
+		assert.strictEqual(agent.followups.length, 15, "all 15 switches of a 16-route pool are woken");
+		assert.equal(agent.selections.at(-1)?.model, "r16");
+	} finally {
+		await disposeHarness(harness);
+	}
+});
+
+test("issue #5: the default follows the DEDUPLICATED pool, not the raw list length", async () => {
+	// 12 listed models but only 10 distinct routes: `failoverView` deduplicates,
+	// and the real pool is 10 routes (9 switches). The budget must not promise
+	// wakes the pool guard will refuse anyway.
+	const models = [...Array.from({ length: 10 }, (_, index) => `d${index + 1}`), "d1", "d2"];
+	const harness = await createHarness({
+		provider: "p",
+		models,
+		strategy: "round-robin",
+		failoverEnabled: true
+	});
+	try {
+		const agent = makeFollowingAgent("sub-issue5-dup", "p", "d1");
+		await failTurnsUntilStopped(harness, agent, "p");
+		assert.strictEqual(agent.selections.length, 9, "a 10-route effective pool switches 9 times");
+		assert.strictEqual(agent.followups.length, 9);
+		assert.equal(agent.selections.at(-1)?.model, "d10");
+	} finally {
+		await disposeHarness(harness);
+	}
+});
+
+test("issue #5: the plugin's schema default for maxAutoContinues marks 'follow the pool'", () => {
+	const dict = defaultModelPlugin.Config.dict ?? defaultModelPlugin.Config.meta?.dict ?? defaultModelPlugin.Config;
+	assert.equal(dict.maxAutoContinues.meta.default, -1);
+});
